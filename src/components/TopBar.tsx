@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ListVideo, LogIn, LogOut, Menu, Search, X } from 'lucide-react';
+import { ChevronLeft, ListVideo, LogIn, LogOut, Menu, Search, User, X } from 'lucide-react';
 import type { AuthUser } from '../lib/firebase';
 import { ytMusicApi } from '../lib/api';
 
@@ -17,7 +17,8 @@ interface TopBarProps {
   authUser: AuthUser | null;
   authReady: boolean;
   authBusy: boolean;
-  onSignIn: () => void;
+  onOpenAuth: () => void;
+  onOpenAccount: () => void;
   onSignOut: () => void;
 }
 
@@ -35,7 +36,8 @@ export const TopBar = memo(function TopBar({
   authUser,
   authReady,
   authBusy,
-  onSignIn,
+  onOpenAuth,
+  onOpenAccount,
   onSignOut,
 }: TopBarProps) {
   const [input, setInput] = useState(searchQuery);
@@ -278,6 +280,18 @@ export const TopBar = memo(function TopBar({
                     <button
                       type="button"
                       role="menuitem"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenAccount();
+                      }}
+                      className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-zinc-200 hover:text-white hover:bg-white/[0.06] flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <User className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+                      <span>{authUser.emailVerified ? 'Account & Profile' : 'Verify Email'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
                       disabled={authBusy}
                       onClick={() => {
                         setAccountMenuOpen(false);
@@ -294,13 +308,13 @@ export const TopBar = memo(function TopBar({
             ) : (
               <button
                 type="button"
-                onClick={onSignIn}
+                onClick={onOpenAuth}
                 disabled={authBusy}
-                aria-label="Sign in with Google"
+                aria-label="Sign in to Meloori"
                 className="h-9 px-3 rounded-lg bg-[#D81B43] hover:bg-[#BE123C] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <LogIn className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{authBusy ? 'Signing in...' : 'Sign in'}</span>
+                <span>Sign in</span>
               </button>
             )}
           </div>

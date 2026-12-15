@@ -150,6 +150,21 @@ export interface SongDetailResponse {
   relatedTracks: TrackItem[];
 }
 
+export type AuthMode = 'signin' | 'signup' | 'forgot' | 'verify' | 'reset';
+
+export interface UserProfileData {
+  uid: string;
+  displayName: string;
+  bio: string;
+  favoriteGenre: string;
+  timezone: string;
+  email: string;
+  emailVerified: boolean;
+  providerIds: string[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export type ViewRoute =
   | { view: 'home' }
   | { view: 'explore' }
@@ -160,6 +175,8 @@ export type ViewRoute =
   | { view: 'playlists'; selectedMood?: MoodCategory }
   | { view: 'moods'; selectedMood?: MoodCategory }
   | { view: 'library'; tab?: 'liked' | 'playlists' | 'recent'; playlistId?: string }
+  | { view: 'account' }
+  | { view: 'auth'; mode?: AuthMode; redirectTo?: ViewRoute; oobCode?: string }
   | { view: 'search'; query: string; filter: SearchFilterType }
   | { view: 'song'; id: string }
   | { view: 'album'; id: string }

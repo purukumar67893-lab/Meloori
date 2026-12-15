@@ -22,6 +22,7 @@ export function MoodsView({
   const [detail, setDetail] = useState<MoodDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     if (!selectedMood) {
@@ -48,7 +49,7 @@ export function MoodsView({
     return () => {
       cancelled = true;
     };
-  }, [selectedMood]);
+  }, [selectedMood, retryNonce]);
 
   if (selectedMood) {
     return (
@@ -79,7 +80,18 @@ export function MoodsView({
           </div>
         )}
 
-        {error && <div className="text-sm text-[#FF4D6D]">{error}</div>}
+        {error && (
+          <div className="py-10 text-center space-y-3">
+            <p className="text-sm text-[#FF4D6D]">{error}</p>
+            <button
+              type="button"
+              onClick={() => setRetryNonce((n) => n + 1)}
+              className="px-4 py-2 rounded-lg bg-[#D81B43] hover:bg-[#BE123C] text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        )}
 
         {!loading &&
           detail?.sections.map((sec, idx) => {

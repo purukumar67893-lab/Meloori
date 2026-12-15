@@ -25,7 +25,8 @@ interface SidebarProps {
   authUser: AuthUser | null;
   authReady: boolean;
   authBusy: boolean;
-  onSignIn: () => void;
+  onOpenAuth: () => void;
+  onOpenAccount: () => void;
   onSignOut: () => void;
   onOpenCreatePlaylist: () => void;
   mobileOpen: boolean;
@@ -41,7 +42,8 @@ export const Sidebar = memo(function Sidebar({
   authUser,
   authReady,
   authBusy,
-  onSignIn,
+  onOpenAuth,
+  onOpenAccount,
   onSignOut,
   onOpenCreatePlaylist,
   mobileOpen,
@@ -250,8 +252,16 @@ export const Sidebar = memo(function Sidebar({
         {!authReady ? (
           <div className="h-11 rounded-lg bg-[#141418] border border-white/[0.06] animate-pulse" />
         ) : authUser ? (
-          <div className="rounded-lg bg-[#141418] border border-white/[0.08] px-3 py-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="rounded-lg bg-[#141418] border border-white/[0.08] px-2.5 py-2 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onCloseMobile();
+                onOpenAccount();
+              }}
+              aria-label="Open account and profile settings"
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-md hover:bg-white/[0.04] p-0.5 transition-colors cursor-pointer"
+            >
               {authUser.photoURL ? (
                 <img
                   src={authUser.photoURL}
@@ -269,10 +279,10 @@ export const Sidebar = memo(function Sidebar({
                   {authUser.displayName || 'Meloori Member'}
                 </div>
                 <div className="text-[11px] text-zinc-400 truncate">
-                  {authUser.email}
+                  {authUser.emailVerified ? 'Account & Profile' : 'Verify Email'}
                 </div>
               </div>
-            </div>
+            </button>
             <button
               type="button"
               onClick={onSignOut}
@@ -289,14 +299,14 @@ export const Sidebar = memo(function Sidebar({
             type="button"
             onClick={() => {
               onCloseMobile();
-              onSignIn();
+              onOpenAuth();
             }}
             disabled={authBusy}
             className="w-full rounded-lg bg-[#141418] hover:bg-[#1C1C22] border border-white/[0.08] px-3 py-2.5 flex items-center justify-between text-xs font-medium text-zinc-200 hover:text-white disabled:opacity-60 transition-colors cursor-pointer"
           >
             <span className="flex items-center gap-2.5 truncate">
               <LogIn className="w-4 h-4 text-[#FF4D6D] shrink-0" aria-hidden="true" />
-              <span className="truncate">{authBusy ? 'Signing in...' : 'Sign in with Google'}</span>
+              <span className="truncate">Account Sign In</span>
             </span>
             <span className="text-[#FF4D6D] font-semibold shrink-0">Sign in</span>
           </button>

@@ -53,6 +53,7 @@ export function DetailView({
   const [artist, setArtist] = useState<ArtistDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -80,7 +81,7 @@ export function DetailView({
     return () => {
       cancelled = true;
     };
-  }, [mode, id]);
+  }, [mode, id, retryNonce]);
 
   useEffect(() => {
     if (mode === 'artist' && artist) {
@@ -132,7 +133,18 @@ export function DetailView({
   }
 
   if (error) {
-    return <div className="py-16 text-center text-sm text-[#FF4D6D]">{error}</div>;
+    return (
+      <div className="py-16 text-center space-y-3">
+        <p className="text-sm text-[#FF4D6D]">{error}</p>
+        <button
+          type="button"
+          onClick={() => setRetryNonce((n) => n + 1)}
+          className="px-4 py-2 rounded-lg bg-[#D81B43] hover:bg-[#BE123C] text-white text-xs font-semibold transition-colors cursor-pointer"
+        >
+          Retry
+        </button>
+      </div>
+    );
   }
 
   if (mode === 'artist' && artist) {

@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "User Profile",
-      "description": "Registered user settings and configured daily allowance metadata.",
+      "description": "Registered user profile metadata and preferences.",
       "type": "object",
       "properties": {
         "uid": {
@@ -18,9 +18,21 @@
           "minLength": 1,
           "maxLength": 120
         },
+        "bio": {
+          "type": "string",
+          "description": "Optional short listener bio.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "favoriteGenre": {
+          "type": "string",
+          "description": "Preferred music genre or mood.",
+          "minLength": 0,
+          "maxLength": 64
+        },
         "dailyLimit": {
           "type": "integer",
-          "description": "Fixed daily AI generation allowance."
+          "description": "Fixed legacy daily allowance metadata."
         },
         "timezone": {
           "type": "string",
@@ -68,62 +80,165 @@
       },
       "required": ["uid", "email", "updatedAt"]
     },
-    "UserUsage": {
-      "title": "User Daily Usage",
-      "description": "Authoritative daily AI credit counter and automatic midnight reset state.",
+    "UserSavedTrack": {
+      "title": "User Saved Track",
+      "description": "Liked, recently played, or playlist track record owned by a verified user.",
       "type": "object",
       "properties": {
-        "uid": {
+        "id": {
           "type": "string",
-          "description": "Firebase Auth UID of the user.",
+          "description": "Track video ID.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "dailyLimit": {
-          "type": "integer",
-          "description": "Total daily AI generation credits."
-        },
-        "usedCredits": {
-          "type": "integer",
-          "description": "Credits consumed in the current period."
-        },
-        "periodKey": {
+        "uid": {
           "type": "string",
-          "description": "Calendar date key YYYY-MM-DD in configured timezone.",
-          "minLength": 10,
-          "maxLength": 10,
-          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "timezone": {
+        "title": {
           "type": "string",
-          "description": "Configured IANA timezone for midnight reset.",
-          "minLength": 2,
-          "maxLength": 64
+          "description": "Track title.",
+          "minLength": 1,
+          "maxLength": 240
         },
-        "nextResetAtMs": {
+        "artistNames": {
+          "type": "array",
+          "description": "Bounded list of artist names."
+        },
+        "artistId": {
+          "type": "string",
+          "description": "Primary artist ID if available.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "albumName": {
+          "type": "string",
+          "description": "Album title if available.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "albumId": {
+          "type": "string",
+          "description": "Album ID if available.",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "duration": {
+          "type": "string",
+          "description": "Formatted track duration.",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "durationSeconds": {
           "type": "integer",
-          "description": "UTC epoch milliseconds of the next 12:00 AM reset."
+          "description": "Track length in seconds."
         },
-        "totalLifetimeGenerations": {
-          "type": "integer",
-          "description": "Cumulative AI generations across all days."
+        "thumbnail": {
+          "type": "string",
+          "description": "Artwork URL.",
+          "minLength": 0,
+          "maxLength": 1024
         },
-        "lastResetAt": {
+        "itemType": {
+          "type": "string",
+          "enum": ["song", "video"],
+          "description": "Track media kind."
+        },
+        "savedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp of most recent daily reset."
+          "description": "Server timestamp when saved or played."
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "title",
+        "artistNames",
+        "artistId",
+        "albumName",
+        "albumId",
+        "duration",
+        "durationSeconds",
+        "thumbnail",
+        "itemType",
+        "savedAt"
+      ]
+    },
+    "UserPlaylistDoc": {
+      "title": "User Playlist",
+      "description": "Custom playlist metadata created by a verified user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Playlist document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "description": "Playlist description.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "coverUrl": {
+          "type": "string",
+          "description": "Playlist cover URL.",
+          "minLength": 0,
+          "maxLength": 1024
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when usage record was created."
+          "description": "Server timestamp when playlist was created."
         },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when usage record was updated."
+          "description": "Server timestamp when playlist was last updated."
         }
+      },
+      "required": ["id", "uid", "name", "description", "coverUrl", "createdAt", "updatedAt"]
+    },
+    "UserUsage": {
+      "title": "User Daily Usage",
+      "description": "Legacy daily credit tracker.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dailyLimit": { "type": "integer" },
+        "usedCredits": { "type": "integer" },
+        "periodKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "timezone": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "nextResetAtMs": { "type": "integer" },
+        "totalLifetimeGenerations": { "type": "integer" },
+        "lastResetAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "uid",
@@ -140,58 +255,17 @@
     },
     "AiGeneration": {
       "title": "AI Generation Record",
-      "description": "Saved AI music generation output tied to a verified user.",
+      "description": "Legacy AI generation record.",
       "type": "object",
       "properties": {
-        "id": {
-          "type": "string",
-          "description": "Unique generation ID.",
-          "minLength": 4,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "uid": {
-          "type": "string",
-          "description": "Owner Firebase Auth UID.",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "mode": {
-          "type": "string",
-          "enum": ["playlist", "lyrics", "insight"],
-          "description": "AI generation mode."
-        },
-        "prompt": {
-          "type": "string",
-          "description": "User prompt submitted to Gemini.",
-          "minLength": 1,
-          "maxLength": 500
-        },
-        "title": {
-          "type": "string",
-          "description": "Generated title.",
-          "minLength": 1,
-          "maxLength": 160
-        },
-        "content": {
-          "type": "string",
-          "description": "Generated AI response body.",
-          "minLength": 1,
-          "maxLength": 10000
-        },
-        "periodKey": {
-          "type": "string",
-          "description": "Date key YYYY-MM-DD when generated.",
-          "minLength": 10,
-          "maxLength": 10,
-          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of generation."
-        }
+        "id": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["playlist", "lyrics", "insight"] },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 10000 },
+        "periodKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "uid", "mode", "prompt", "title", "content", "periodKey", "createdAt"]
     }
@@ -199,19 +273,35 @@
   "firestore": {
     "/user_profiles/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Registered user profile metadata."
+      "description": "Registered user profile metadata and settings."
     },
     "/user_profiles/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
       "description": "Isolated private PII document for a user."
     },
+    "/user_profiles/{userId}/liked_tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/UserSavedTrack" },
+      "description": "Songs liked by a verified user."
+    },
+    "/user_profiles/{userId}/recent_tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/UserSavedTrack" },
+      "description": "Recently played tracks synced for a verified user."
+    },
+    "/user_profiles/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/UserPlaylistDoc" },
+      "description": "Custom playlists created by a verified user."
+    },
+    "/user_profiles/{userId}/playlists/{playlistId}/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/UserSavedTrack" },
+      "description": "Tracks inside a user's custom playlist."
+    },
     "/user_usage/{userId}": {
       "schema": { "$ref": "#/entities/UserUsage" },
-      "description": "Daily AI generation credit usage and midnight reset state."
+      "description": "Legacy usage tracker."
     },
     "/ai_generations/{generationId}": {
       "schema": { "$ref": "#/entities/AiGeneration" },
-      "description": "Saved AI generation history per user."
+      "description": "Legacy AI generation history."
     }
   }
 }

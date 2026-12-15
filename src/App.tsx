@@ -11,7 +11,15 @@ import {
 } from './lib/seo';
 import { registerSonoraWebMcpTools } from './lib/webmcp';
 import {
+  addTrackToPlaylistInFirestore,
+  createPlaylistInFirestore,
+  deletePlaylistInFirestore,
   formatFirebaseAuthError,
+  loadUserLibrary,
+  recordRecentTrackToFirestore,
+  removeLikedTrackFromFirestore,
+  removeTrackFromPlaylistInFirestore,
+  saveLikedTrackToFirestore,
   signInWithGoogle,
   signOutUser,
   subscribeAuthState,
@@ -20,6 +28,7 @@ import {
 } from './lib/firebase';
 import { libraryStorage } from './lib/storage';
 import type {
+  AuthMode,
   ExploreResponse,
   HomeFeedResponse,
   LyricsResponse,
@@ -27,12 +36,13 @@ import type {
   SearchFilterType,
   TrackItem,
   UserPlaylist,
+  UserProfileData,
   ViewRoute,
 } from './types/music';
 import { PlayerBar } from './components/PlayerBar';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
-import { YouTubeAudioEngine } from './components/YouTubeAudioEngine';
+import { YouTubeAudioEngine, type AudioEngineHandle } from './components/YouTubeAudioEngine';
 import { HomeView } from './views/HomeView';
 
 const CreatePlaylistModal = lazy(() =>
@@ -43,6 +53,12 @@ const NowPlayingView = lazy(() =>
 );
 const QueuePanel = lazy(() =>
   import('./components/QueuePanel').then((m) => ({ default: m.QueuePanel }))
+);
+const AccountView = lazy(() =>
+  import('./views/AccountView').then((m) => ({ default: m.AccountView }))
+);
+const AuthView = lazy(() =>
+  import('./views/AuthView').then((m) => ({ default: m.AuthView }))
 );
 const ArtistsView = lazy(() =>
   import('./views/ArtistsView').then((m) => ({ default: m.ArtistsView }))
@@ -84,6 +100,15 @@ function ViewFallback() {
 
 function routeFromLocation(pathname: string, search: string): ViewRoute {
   const params = new URLSearchParams(search);
+  const actionMode = (params.get('mode') || '').trim();
+  const oobCode = (params.get('oobCode') || '').trim();
+  if (oobCode && actionMode === 'resetPassword') {
+    return { view: 'auth', mode: 'reset', oobCode };
+  }
+  if (oobCode && actionMode === 'verifyEmail') {
+    return { view: 'auth', mode: 'verify', oobCode };
+  }
+
   const query = (params.get('q') || '').trim();
   if (query) {
     return { view: 'search', query, filter: 'all' };
@@ -123,6 +148,19 @@ function routeFromLocation(pathname: string, search: string): ViewRoute {
       return { view: 'moods' };
     case '/library':
       return { view: 'library' };
+    case '/account':
+    case '/profile':
+      return { view: 'account' };
+    case '/auth':
+    case '/login':
+    case '/signin':
+      return { view: 'auth', mode: 'signin' };
+    case '/signup':
+    case '/register':
+      return { view: 'auth', mode: 'signup' };
+    case '/forgot-password':
+    case '/reset-password':
+      return { view: 'auth', mode: 'forgot' };
     default:
       return { view: 'home' };
   }
@@ -148,6 +186,10 @@ function pathnameFromRoute(next: ViewRoute): string | null {
       return next.selectedMood ? null : '/moods';
     case 'library':
       return !next.tab && !next.playlistId ? '/library' : null;
+    case 'account':
+      return '/account';
+    case 'auth':
+      return next.oobCode ? null : '/auth';
     case 'song':
       return `/song/${encodeURIComponent(next.id)}`;
     case 'album':
@@ -198,8 +240,15 @@ export default function App() {
   }, []);
 
   const goBack = useCallback(() => {
-    setHistoryIndex((i) => Math.max(0, i - 1));
-  }, []);
+    if (historyIndex <= 0) return;
+    const prevIdx = historyIndex - 1;
+    setHistoryIndex(prevIdx);
+    const prevRoute = history[prevIdx];
+    const prevPath = prevRoute ? pathnameFromRoute(prevRoute) : null;
+    if (prevPath && typeof window !== 'undefined') {
+      window.history.replaceState(null, '', prevPath);
+    }
+  }, [history, historyIndex]);
 
   // API Data
   const [homeData, setHomeData] = useState<HomeFeedResponse | null>(null);
@@ -345,31 +394,107 @@ export default function App() {
     }
   }, [route.view, homeLoading, loadExplore]);
 
-  // Firebase Authentication & Profile Sync (initialized eagerly so signInWithPopup runs synchronously on click)
+  // Firebase Authentication, Profile & Cloud Library Sync
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfileData | null>(null);
+  const [likedTracks, setLikedTracks] = useState<TrackItem[]>([]);
+  const [recentTracks, setRecentTracks] = useState<TrackItem[]>([]);
+  const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>([]);
+
+  const pendingRedirectRef = useRef<ViewRoute | null>(null);
+  const routeRef = useRef(route);
+  routeRef.current = route;
+
+  const hydrateVerifiedAccount = useCallback(async (user: AuthUser) => {
+    if (!user.emailVerified) return;
+    try {
+      const profile = await syncSignedInUserProfile(user);
+      if (profile) setUserProfile(profile);
+      const lib = await loadUserLibrary(user.uid);
+      setLikedTracks(lib.likedTracks);
+      setRecentTracks(lib.recentTracks);
+      setUserPlaylists(lib.userPlaylists);
+    } catch (err) {
+      console.error('Failed to sync signed-in account data:', err);
+      setAuthError('Unable to load your synced library right now. Please refresh or try again.');
+    }
+  }, []);
 
   useEffect(() => {
     const unsubAuth = subscribeAuthState((nextUser) => {
       setAuthUser(nextUser);
       setAuthReady(true);
       setAuthError(null);
-      if (nextUser) {
-        void syncSignedInUserProfile(nextUser).catch((err) => {
-          console.error('Failed to sync signed-in profile:', err);
-        });
+
+      if (nextUser && nextUser.emailVerified) {
+        void hydrateVerifiedAccount(nextUser);
+        const currentRoute = routeRef.current;
+        if (currentRoute.view === 'auth' && currentRoute.mode !== 'reset') {
+          const target = currentRoute.redirectTo || pendingRedirectRef.current || { view: 'account' };
+          pendingRedirectRef.current = null;
+          navigateRef.current(target);
+        }
+      } else if (!nextUser) {
+        setUserProfile(null);
+        setLikedTracks([]);
+        setRecentTracks([]);
+        setUserPlaylists([]);
       }
     });
     return () => unsubAuth();
-  }, []);
+  }, [hydrateVerifiedAccount]);
 
-  const handleSignIn = useCallback(async () => {
+  const openAuth = useCallback(
+    (mode: AuthMode = 'signin', redirectTo?: ViewRoute) => {
+      setAuthError(null);
+      pendingRedirectRef.current = redirectTo || null;
+      navigate({ view: 'auth', mode, redirectTo });
+    },
+    [navigate]
+  );
+
+  const openAccount = useCallback(() => {
+    if (!authUser) {
+      openAuth('signin', { view: 'account' });
+      return;
+    }
+    if (!authUser.emailVerified) {
+      openAuth('verify', { view: 'account' });
+      return;
+    }
+    navigate({ view: 'account' });
+  }, [authUser, navigate, openAuth]);
+
+  const handleAuthResolved = useCallback(
+    async (user: AuthUser) => {
+      setAuthUser(user);
+      await hydrateVerifiedAccount(user);
+      const currentRoute = routeRef.current;
+      const target =
+        (currentRoute.view === 'auth' ? currentRoute.redirectTo : undefined) ||
+        pendingRedirectRef.current ||
+        (currentRoute.view === 'library' || currentRoute.view === 'account'
+          ? currentRoute
+          : { view: 'account' as const });
+      pendingRedirectRef.current = null;
+      navigate(target);
+    },
+    [hydrateVerifiedAccount, navigate]
+  );
+
+  const handleGoogleSignIn = useCallback(async () => {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      await signInWithGoogle();
+      const user = await signInWithGoogle();
+      if (user.emailVerified) {
+        await handleAuthResolved(user);
+      } else {
+        openAuth('verify', pendingRedirectRef.current || { view: 'account' });
+      }
     } catch (err) {
       const formatted = formatFirebaseAuthError(err);
       if (formatted) {
@@ -378,43 +503,61 @@ export default function App() {
     } finally {
       setAuthBusy(false);
     }
-  }, []);
+  }, [handleAuthResolved, openAuth]);
 
   const handleSignOut = useCallback(async () => {
     setAuthBusy(true);
     setAuthError(null);
     try {
       await signOutUser();
+      pendingRedirectRef.current = null;
+      const currentView = routeRef.current.view;
+      if (currentView === 'account' || currentView === 'library') {
+        navigate({ view: 'home' });
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to sign out right now.');
     } finally {
       setAuthBusy(false);
     }
-  }, []);
-
-  // Persistent User Library State
-  const [likedTracks, setLikedTracks] = useState<TrackItem[]>(() => libraryStorage.getLikedTracks());
-  const [recentTracks, setRecentTracks] = useState<TrackItem[]>(() => libraryStorage.getRecentTracks());
-  const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>(() => libraryStorage.getPlaylists());
+  }, [navigate]);
 
   const likedIds = useMemo(() => new Set(likedTracks.map((t) => t.id)), [likedTracks]);
 
-  const toggleLike = useCallback((track: TrackItem) => {
-    setLikedTracks((prev) => {
-      const exists = prev.some((t) => t.id === track.id);
-      const next = exists ? prev.filter((t) => t.id !== track.id) : [track, ...prev];
-      libraryStorage.saveLikedTracks(next);
-      return next;
-    });
-  }, []);
+  const toggleLike = useCallback(
+    (track: TrackItem) => {
+      if (!authUser || !authUser.emailVerified) {
+        openAuth(authUser ? 'verify' : 'signin', routeRef.current);
+        return;
+      }
+      const alreadyLiked = likedIds.has(track.id);
+      setLikedTracks((prev) =>
+        alreadyLiked ? prev.filter((t) => t.id !== track.id) : [track, ...prev.filter((t) => t.id !== track.id)]
+      );
+      if (alreadyLiked) {
+        void removeLikedTrackFromFirestore(authUser.uid, track.id).catch((err) => {
+          console.error('Failed to remove liked song:', err);
+        });
+      } else {
+        void saveLikedTrackToFirestore(authUser.uid, track).catch((err) => {
+          console.error('Failed to save liked song:', err);
+        });
+      }
+    },
+    [authUser, likedIds, openAuth]
+  );
 
-  const recordRecent = useCallback((track: TrackItem) => {
-    setRecentTracks((prev) => {
-      const next = [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 50);
-      libraryStorage.saveRecentTracks(next);
-      return next;
-    });
-  }, []);
+  const recordRecent = useCallback(
+    (track: TrackItem) => {
+      setRecentTracks((prev) => [track, ...prev.filter((t) => t.id !== track.id)].slice(0, 50));
+      if (authUser && authUser.emailVerified) {
+        void recordRecentTrackToFirestore(authUser.uid, track).catch((err) => {
+          console.error('Failed to sync recent track:', err);
+        });
+      }
+    },
+    [authUser]
+  );
 
   // Playlist Modal & Mutations
   const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
@@ -422,55 +565,71 @@ export default function App() {
 
   const handleCreatePlaylist = useCallback(
     (name: string, description: string, coverUrl: string, initialTrack: TrackItem | null) => {
+      if (!authUser || !authUser.emailVerified) {
+        openAuth(authUser ? 'verify' : 'signin', { view: 'library', tab: 'playlists' });
+        return;
+      }
       const newPl: UserPlaylist = {
-        id: `pl_${Date.now()}`,
+        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         name,
         description,
         coverUrl,
         createdAt: new Date().toISOString(),
         tracks: initialTrack ? [initialTrack] : [],
       };
-      setUserPlaylists((prev) => {
-        const next = [newPl, ...prev];
-        libraryStorage.savePlaylists(next);
-        return next;
+      setUserPlaylists((prev) => [newPl, ...prev]);
+      void createPlaylistInFirestore(authUser.uid, newPl).catch((err) => {
+        console.error('Failed to create playlist in Firestore:', err);
       });
     },
-    []
+    [authUser, openAuth]
   );
 
-  const handleAddToPlaylist = useCallback((playlistId: string, track: TrackItem) => {
-    setUserPlaylists((prev) => {
-      const next = prev.map((pl) => {
-        if (pl.id !== playlistId) return pl;
-        if (pl.tracks.some((t) => t.id === track.id)) return pl;
-        return { ...pl, tracks: [...pl.tracks, track] };
-      });
-      libraryStorage.savePlaylists(next);
-      return next;
-    });
-  }, []);
-
-  const handleRemoveFromPlaylist = useCallback((playlistId: string, trackId: string) => {
-    setUserPlaylists((prev) => {
-      const next = prev.map((pl) =>
-        pl.id === playlistId ? { ...pl, tracks: pl.tracks.filter((t) => t.id !== trackId) } : pl
+  const handleAddToPlaylist = useCallback(
+    (playlistId: string, track: TrackItem) => {
+      if (!authUser || !authUser.emailVerified) {
+        openAuth(authUser ? 'verify' : 'signin', routeRef.current);
+        return;
+      }
+      setUserPlaylists((prev) =>
+        prev.map((pl) => {
+          if (pl.id !== playlistId) return pl;
+          if (pl.tracks.some((t) => t.id === track.id)) return pl;
+          return { ...pl, tracks: [track, ...pl.tracks] };
+        })
       );
-      libraryStorage.savePlaylists(next);
-      return next;
-    });
-  }, []);
+      void addTrackToPlaylistInFirestore(authUser.uid, playlistId, track).catch((err) => {
+        console.error('Failed to add track to playlist:', err);
+      });
+    },
+    [authUser, openAuth]
+  );
+
+  const handleRemoveFromPlaylist = useCallback(
+    (playlistId: string, trackId: string) => {
+      if (!authUser || !authUser.emailVerified) return;
+      setUserPlaylists((prev) =>
+        prev.map((pl) =>
+          pl.id === playlistId ? { ...pl, tracks: pl.tracks.filter((t) => t.id !== trackId) } : pl
+        )
+      );
+      void removeTrackFromPlaylistInFirestore(authUser.uid, playlistId, trackId).catch((err) => {
+        console.error('Failed to remove track from playlist:', err);
+      });
+    },
+    [authUser]
+  );
 
   const handleDeletePlaylist = useCallback(
     (playlistId: string) => {
-      setUserPlaylists((prev) => {
-        const next = prev.filter((pl) => pl.id !== playlistId);
-        libraryStorage.savePlaylists(next);
-        return next;
+      if (!authUser || !authUser.emailVerified) return;
+      setUserPlaylists((prev) => prev.filter((pl) => pl.id !== playlistId));
+      void deletePlaylistInFirestore(authUser.uid, playlistId).catch((err) => {
+        console.error('Failed to delete playlist:', err);
       });
       navigate({ view: 'library', tab: 'playlists' });
     },
-    [navigate]
+    [authUser, navigate]
   );
 
   // Player & Queue State
@@ -499,6 +658,12 @@ export default function App() {
   const [sleepEndAt, setSleepEndAt] = useState<number | null>(null);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [sleepEndOfTrack, setSleepEndOfTrack] = useState(false);
+
+  const audioEngineRef = useRef<AudioEngineHandle>(null);
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const sleepEndOfTrackRef = useRef(sleepEndOfTrack);
+  sleepEndOfTrackRef.current = sleepEndOfTrack;
 
   const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
 
@@ -603,10 +768,14 @@ export default function App() {
       setPlaybackError(null);
 
       if (currentTrack?.id === track.id) {
-        setIsPlaying((p) => !p);
+        const nextPlaying = !isPlayingRef.current;
+        audioEngineRef.current?.setPlayState(nextPlaying);
+        setIsPlaying(nextPlaying);
         return;
       }
 
+      // Synchronously start HTML5 audio inside the user click/tap gesture for mobile browsers
+      audioEngineRef.current?.activateTrack(track.id);
       recordRecent(track);
       playbackClock.reset(track.durationSeconds || 0);
       setIsPlaying(true);
@@ -655,21 +824,24 @@ export default function App() {
   }, []);
 
   const handleAddToQueue = useCallback((track: TrackItem) => {
-    setQueue((prev) => {
-      if (prev.length === 0) {
-        setQueueIndex(0);
-        setIsPlaying(true);
-        return [track];
-      }
-      return [...prev, track];
-    });
-  }, []);
+    if (queue.length === 0) {
+      audioEngineRef.current?.activateTrack(track.id);
+      playbackClock.reset(track.durationSeconds || 0);
+      setQueueIndex(0);
+      setIsPlaying(true);
+      setQueue([track]);
+      return;
+    }
+    setQueue((prev) => [...prev, track]);
+  }, [queue.length]);
 
   const handleNext = useCallback(() => {
     setPlaybackError(null);
     if (queue.length === 0) return;
 
     if (repeat === 'one') {
+      playbackClock.set(0, playbackClock.get().duration);
+      audioEngineRef.current?.seekTo(0, true);
       setSeekRequest({ seconds: 0, nonce: Date.now() });
       setIsPlaying(true);
       return;
@@ -678,20 +850,29 @@ export default function App() {
     if (shuffle && queue.length > 1) {
       let randomIdx = Math.floor(Math.random() * queue.length);
       if (randomIdx === queueIndex) randomIdx = (queueIndex + 1) % queue.length;
+      const nextTrack = queue[randomIdx];
+      audioEngineRef.current?.activateTrack(nextTrack.id);
+      playbackClock.reset(nextTrack.durationSeconds || 0);
       setQueueIndex(randomIdx);
-      recordRecent(queue[randomIdx]);
+      recordRecent(nextTrack);
       setIsPlaying(true);
       return;
     }
 
     if (queueIndex + 1 < queue.length) {
       const nextIdx = queueIndex + 1;
+      const nextTrack = queue[nextIdx];
+      audioEngineRef.current?.activateTrack(nextTrack.id);
+      playbackClock.reset(nextTrack.durationSeconds || 0);
       setQueueIndex(nextIdx);
-      recordRecent(queue[nextIdx]);
+      recordRecent(nextTrack);
       setIsPlaying(true);
     } else if (repeat === 'all') {
+      const firstTrack = queue[0];
+      audioEngineRef.current?.activateTrack(firstTrack.id);
+      playbackClock.reset(firstTrack.durationSeconds || 0);
       setQueueIndex(0);
-      recordRecent(queue[0]);
+      recordRecent(firstTrack);
       setIsPlaying(true);
     } else {
       setIsPlaying(false);
@@ -702,28 +883,60 @@ export default function App() {
     setPlaybackError(null);
     if (queue.length === 0) return;
     if (playbackClock.get().currentTime > 4) {
+      playbackClock.set(0, playbackClock.get().duration);
+      audioEngineRef.current?.seekTo(0, true);
       setSeekRequest({ seconds: 0, nonce: Date.now() });
       return;
     }
     if (queueIndex > 0) {
       const prevIdx = queueIndex - 1;
+      const prevTrack = queue[prevIdx];
+      audioEngineRef.current?.activateTrack(prevTrack.id);
+      playbackClock.reset(prevTrack.durationSeconds || 0);
       setQueueIndex(prevIdx);
-      recordRecent(queue[prevIdx]);
+      recordRecent(prevTrack);
       setIsPlaying(true);
     } else {
+      playbackClock.set(0, playbackClock.get().duration);
+      audioEngineRef.current?.seekTo(0, true);
       setSeekRequest({ seconds: 0, nonce: Date.now() });
     }
   }, [queue, queueIndex, recordRecent]);
 
+  const handlePlayFromQueue = useCallback(
+    (idx: number) => {
+      const target = queue[idx];
+      if (!target) return;
+      setPlaybackError(null);
+      audioEngineRef.current?.activateTrack(target.id);
+      playbackClock.reset(target.durationSeconds || 0);
+      setQueueIndex(idx);
+      recordRecent(target);
+      setIsPlaying(true);
+    },
+    [queue, recordRecent]
+  );
+
   const handleOpenCreatePlaylist = useCallback(() => {
+    if (!authUser || !authUser.emailVerified) {
+      openAuth(authUser ? 'verify' : 'signin', { view: 'library', tab: 'playlists' });
+      return;
+    }
     setPlaylistModalTrack(null);
     setPlaylistModalOpen(true);
-  }, []);
+  }, [authUser, openAuth]);
 
-  const handleCreatePlaylistWithTrack = useCallback((track: TrackItem) => {
-    setPlaylistModalTrack(track);
-    setPlaylistModalOpen(true);
-  }, []);
+  const handleCreatePlaylistWithTrack = useCallback(
+    (track: TrackItem) => {
+      if (!authUser || !authUser.emailVerified) {
+        openAuth(authUser ? 'verify' : 'signin', routeRef.current);
+        return;
+      }
+      setPlaylistModalTrack(track);
+      setPlaylistModalOpen(true);
+    },
+    [authUser, openAuth]
+  );
 
   const handlePlaySingleTrack = useCallback(
     (track: TrackItem) => {
@@ -771,11 +984,35 @@ export default function App() {
     }
   }, [queuePanelOpen, activePanelTab]);
 
-  const handleTogglePlay = useCallback(() => setIsPlaying((p) => !p), []);
+  const handleTogglePlay = useCallback(() => {
+    const next = !isPlayingRef.current;
+    audioEngineRef.current?.setPlayState(next);
+    setIsPlaying(next);
+  }, []);
+  const handleMediaPlayPause = useCallback((shouldPlay: boolean) => {
+    setIsPlaying(shouldPlay);
+  }, []);
   const handleSeek = useCallback((sec: number) => {
     playbackClock.set(sec, playbackClock.get().duration);
+    audioEngineRef.current?.seekTo(sec);
     setSeekRequest({ seconds: sec, nonce: Date.now() });
   }, []);
+  const handleCloseVideoFrame = useCallback(() => setShowVideo(false), []);
+  const handleEngineProgress = useCallback((cur: number, dur: number) => {
+    playbackClock.set(cur, dur);
+  }, []);
+  const handleEnginePlaybackStateChange = useCallback((playing: boolean, buffering: boolean) => {
+    setIsPlaying(playing);
+    setIsBuffering(buffering);
+  }, []);
+  const handleEngineEnded = useCallback(() => {
+    if (sleepEndOfTrackRef.current) {
+      setSleepEndOfTrack(false);
+      setIsPlaying(false);
+    } else {
+      handleNext();
+    }
+  }, [handleNext]);
   const handleVolumeChange = useCallback(
     (v: number) => {
       setVolume(v);
@@ -884,6 +1121,18 @@ export default function App() {
         return route.selectedMood ? route.selectedMood.title : 'Moods & Genres';
       case 'library':
         return 'Library';
+      case 'account':
+        return 'Account';
+      case 'auth':
+        return route.mode === 'signup'
+          ? 'Create Account'
+          : route.mode === 'forgot'
+            ? 'Forgot Password'
+            : route.mode === 'reset'
+              ? 'Reset Password'
+              : route.mode === 'verify'
+                ? 'Verify Email'
+                : 'Sign In';
       case 'search':
         return `Search: ${route.query}`;
       case 'song':
@@ -1022,6 +1271,18 @@ export default function App() {
         robots: 'noindex, follow',
         schema: null,
       },
+      account: {
+        title: 'Account & Profile Settings | Meloori',
+        description: 'Manage your Meloori account profile, music preferences, and security settings.',
+        robots: 'noindex, nofollow',
+        schema: null,
+      },
+      auth: {
+        title: 'Sign In | Meloori',
+        description: 'Sign in or create a Meloori account to save your liked songs and playlists.',
+        robots: 'noindex, nofollow',
+        schema: null,
+      },
       search: {
         title: `${pageTitle} | Meloori`,
         description: 'Search songs, albums, artists, and playlists on Meloori.',
@@ -1053,7 +1314,8 @@ export default function App() {
           authUser={authUser}
           authReady={authReady}
           authBusy={authBusy}
-          onSignIn={handleSignIn}
+          onOpenAuth={() => openAuth('signin')}
+          onOpenAccount={openAccount}
           onSignOut={handleSignOut}
           onOpenCreatePlaylist={handleOpenCreatePlaylist}
           mobileOpen={mobileNavOpen}
@@ -1075,7 +1337,8 @@ export default function App() {
             authUser={authUser}
             authReady={authReady}
             authBusy={authBusy}
-            onSignIn={handleSignIn}
+            onOpenAuth={() => openAuth('signin')}
+            onOpenAccount={openAccount}
             onSignOut={handleSignOut}
           />
 
@@ -1087,7 +1350,7 @@ export default function App() {
               className="flex-1 min-w-0 overflow-y-auto px-4 md:px-8 pt-6"
             >
               <div className="max-w-[1280px] mx-auto">
-                {authError && (
+                {authError && route.view !== 'auth' && (
                   <div
                     role="alert"
                     className="mb-5 rounded-xl bg-red-500/10 border border-red-500/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm text-red-100"
@@ -1096,11 +1359,11 @@ export default function App() {
                     <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={handleSignIn}
+                        onClick={() => openAuth('signin')}
                         disabled={authBusy}
                         className="px-3 py-1 rounded-md bg-red-500/20 hover:bg-red-500/30 text-xs font-semibold text-white transition-colors cursor-pointer"
                       >
-                        Try again
+                        Open Sign In
                       </button>
                       <button
                         type="button"
@@ -1235,7 +1498,52 @@ export default function App() {
                       />
                     )}
 
-                    {route.view === 'library' && (
+                    {route.view === 'auth' && (
+                      <AuthView
+                        initialMode={route.mode || 'signin'}
+                        oobCode={route.oobCode}
+                        redirectTo={route.redirectTo}
+                        authUser={authUser}
+                        authBusy={authBusy}
+                        onGoogleSignIn={handleGoogleSignIn}
+                        onSignOut={handleSignOut}
+                        onAuthResolved={handleAuthResolved}
+                        onNavigate={navigate}
+                      />
+                    )}
+
+                    {(route.view === 'library' || route.view === 'account') && !authReady && <ViewFallback />}
+
+                    {(route.view === 'library' || route.view === 'account') &&
+                      authReady &&
+                      (!authUser || !authUser.emailVerified) && (
+                        <AuthView
+                          initialMode={authUser ? 'verify' : 'signin'}
+                          redirectTo={route}
+                          authUser={authUser}
+                          authBusy={authBusy}
+                          onGoogleSignIn={handleGoogleSignIn}
+                          onSignOut={handleSignOut}
+                          onAuthResolved={handleAuthResolved}
+                          onNavigate={navigate}
+                        />
+                      )}
+
+                    {route.view === 'account' && authReady && authUser && authUser.emailVerified && (
+                      <AccountView
+                        authUser={authUser}
+                        profile={userProfile}
+                        likedCount={likedTracks.length}
+                        playlistsCount={userPlaylists.length}
+                        recentCount={recentTracks.length}
+                        authBusy={authBusy}
+                        onProfileUpdated={setUserProfile}
+                        onSignOut={handleSignOut}
+                        onNavigate={navigate}
+                      />
+                    )}
+
+                    {route.view === 'library' && authReady && authUser && authUser.emailVerified && (
                       <LibraryView
                         tab={route.tab || 'liked'}
                         selectedPlaylistId={route.playlistId}
@@ -1272,11 +1580,7 @@ export default function App() {
                   currentTrack={currentTrack}
                   queue={queue}
                   queueIndex={queueIndex}
-                  onPlayFromQueue={(idx) => {
-                    setQueueIndex(idx);
-                    recordRecent(queue[idx]);
-                    setIsPlaying(true);
-                  }}
+                  onPlayFromQueue={handlePlayFromQueue}
                   onRemoveFromQueue={(idx) => {
                     setQueue((prev) => prev.filter((_, i) => i !== idx));
                     if (idx < queueIndex) setQueueIndex((i) => i - 1);
@@ -1294,29 +1598,23 @@ export default function App() {
       </div>
 
       <YouTubeAudioEngine
+        ref={audioEngineRef}
         videoId={currentTrack?.id || null}
+        track={currentTrack}
         isPlaying={isPlaying}
         volume={volume}
         muted={muted}
         seekRequest={seekRequest}
         showVideoFrame={showVideo}
-        onCloseVideoFrame={() => setShowVideo(false)}
-        onProgress={(cur, dur) => {
-          playbackClock.set(cur, dur);
-        }}
-        onPlaybackStateChange={(playing, buffering) => {
-          setIsPlaying(playing);
-          setIsBuffering(buffering);
-        }}
-        onEnded={() => {
-          if (sleepEndOfTrack) {
-            setSleepEndOfTrack(false);
-            setIsPlaying(false);
-          } else {
-            handleNext();
-          }
-        }}
+        onCloseVideoFrame={handleCloseVideoFrame}
+        onProgress={handleEngineProgress}
+        onPlaybackStateChange={handleEnginePlaybackStateChange}
+        onEnded={handleEngineEnded}
         onPlaybackError={handlePlaybackError}
+        onMediaPlayPause={handleMediaPlayPause}
+        onMediaNext={handleNext}
+        onMediaPrev={handlePrev}
+        onMediaSeekTo={handleSeek}
         trackTitle={currentTrack?.title}
       />
 
@@ -1386,11 +1684,7 @@ export default function App() {
             onSetSleepTimer={handleSetSleepTimer}
             onToggleSleepEndOfTrack={handleToggleSleepEndOfTrack}
             onCancelSleepTimer={handleCancelSleepTimer}
-            onPlayFromQueue={(idx) => {
-              setQueueIndex(idx);
-              recordRecent(queue[idx]);
-              setIsPlaying(true);
-            }}
+            onPlayFromQueue={handlePlayFromQueue}
             onRequestLyrics={fetchLyricsForCurrent}
             onNavigate={navigate}
           />
