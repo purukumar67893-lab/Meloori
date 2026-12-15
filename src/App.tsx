@@ -775,7 +775,7 @@ export default function App() {
       }
 
       // Synchronously start HTML5 audio inside the user click/tap gesture for mobile browsers
-      audioEngineRef.current?.activateTrack(track.id);
+      audioEngineRef.current?.activateTrack(track.id, 0, track);
       recordRecent(track);
       playbackClock.reset(track.durationSeconds || 0);
       setIsPlaying(true);
@@ -825,7 +825,7 @@ export default function App() {
 
   const handleAddToQueue = useCallback((track: TrackItem) => {
     if (queue.length === 0) {
-      audioEngineRef.current?.activateTrack(track.id);
+      audioEngineRef.current?.activateTrack(track.id, 0, track);
       playbackClock.reset(track.durationSeconds || 0);
       setQueueIndex(0);
       setIsPlaying(true);
@@ -851,7 +851,7 @@ export default function App() {
       let randomIdx = Math.floor(Math.random() * queue.length);
       if (randomIdx === queueIndex) randomIdx = (queueIndex + 1) % queue.length;
       const nextTrack = queue[randomIdx];
-      audioEngineRef.current?.activateTrack(nextTrack.id);
+      audioEngineRef.current?.activateTrack(nextTrack.id, 0, nextTrack);
       playbackClock.reset(nextTrack.durationSeconds || 0);
       setQueueIndex(randomIdx);
       recordRecent(nextTrack);
@@ -862,14 +862,14 @@ export default function App() {
     if (queueIndex + 1 < queue.length) {
       const nextIdx = queueIndex + 1;
       const nextTrack = queue[nextIdx];
-      audioEngineRef.current?.activateTrack(nextTrack.id);
+      audioEngineRef.current?.activateTrack(nextTrack.id, 0, nextTrack);
       playbackClock.reset(nextTrack.durationSeconds || 0);
       setQueueIndex(nextIdx);
       recordRecent(nextTrack);
       setIsPlaying(true);
     } else if (repeat === 'all') {
       const firstTrack = queue[0];
-      audioEngineRef.current?.activateTrack(firstTrack.id);
+      audioEngineRef.current?.activateTrack(firstTrack.id, 0, firstTrack);
       playbackClock.reset(firstTrack.durationSeconds || 0);
       setQueueIndex(0);
       recordRecent(firstTrack);
@@ -891,7 +891,7 @@ export default function App() {
     if (queueIndex > 0) {
       const prevIdx = queueIndex - 1;
       const prevTrack = queue[prevIdx];
-      audioEngineRef.current?.activateTrack(prevTrack.id);
+      audioEngineRef.current?.activateTrack(prevTrack.id, 0, prevTrack);
       playbackClock.reset(prevTrack.durationSeconds || 0);
       setQueueIndex(prevIdx);
       recordRecent(prevTrack);
@@ -908,7 +908,7 @@ export default function App() {
       const target = queue[idx];
       if (!target) return;
       setPlaybackError(null);
-      audioEngineRef.current?.activateTrack(target.id);
+      audioEngineRef.current?.activateTrack(target.id, 0, target);
       playbackClock.reset(target.durationSeconds || 0);
       setQueueIndex(idx);
       recordRecent(target);
