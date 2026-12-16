@@ -20,15 +20,25 @@ function toAbsoluteArtworkUrl(raw: string): string {
 }
 
 function buildMediaArtwork(thumbnail?: string): MediaImage[] {
-  const baseUrl = toAbsoluteArtworkUrl(thumbnail || '/assets/aistudio/IMG-20261215-WA0003_a17a709e.jpg');
-  if (!baseUrl) return [];
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://meloori.vercel.app';
+  const fallbackPng512 = `${origin}/pwa-512x512.png`;
+  const fallbackPng192 = `${origin}/pwa-192x192.png`;
+  const baseUrl = toAbsoluteArtworkUrl(thumbnail || '/pwa-512x512.png');
+  if (!baseUrl) {
+    return [
+      { src: fallbackPng192, sizes: '192x192', type: 'image/png' },
+      { src: fallbackPng512, sizes: '512x512', type: 'image/png' },
+    ];
+  }
 
   if (baseUrl.includes('googleusercontent.com') || baseUrl.includes('ggpht.com')) {
     const sizes = [96, 128, 192, 256, 384, 512];
-    const sized = sizes.map((size) => ({
+    const sized: MediaImage[] = sizes.map((size) => ({
       src: baseUrl.replace(/=w\d+-h\d+([^&]*)/, `=w${size}-h${size}$1`),
       sizes: `${size}x${size}`,
+      type: 'image/jpeg',
     }));
+    sized.push({ src: fallbackPng512, sizes: '512x512', type: 'image/png' });
     return sized;
   }
 
@@ -37,12 +47,15 @@ function buildMediaArtwork(thumbnail?: string): MediaImage[] {
       { src: baseUrl.replace(/\/[^/]+\.jpg(\?.*)?$/, '/mqdefault.jpg$1'), sizes: '320x180', type: 'image/jpeg' },
       { src: baseUrl.replace(/\/[^/]+\.jpg(\?.*)?$/, '/hqdefault.jpg$1'), sizes: '480x360', type: 'image/jpeg' },
       { src: baseUrl, sizes: '512x512', type: 'image/jpeg' },
+      { src: fallbackPng512, sizes: '512x512', type: 'image/png' },
     ];
   }
 
+  const inferredType = baseUrl.endsWith('.png') ? 'image/png' : 'image/jpeg';
   return [
-    { src: baseUrl, sizes: '512x512' },
-    { src: baseUrl, sizes: '192x192' },
+    { src: baseUrl, sizes: '512x512', type: inferredType },
+    { src: baseUrl, sizes: '192x192', type: inferredType },
+    { src: fallbackPng512, sizes: '512x512', type: 'image/png' },
   ];
 }
 

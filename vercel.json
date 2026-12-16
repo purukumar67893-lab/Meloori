@@ -17,7 +17,7 @@
     { "source": "/sitemap.txt", "destination": "/api/index" },
     { "source": "/favicon.ico", "destination": "/api/index" },
     {
-      "source": "/((?!api/|__/|_vercel/|assets/|favicon\\.svg|favicon\\.ico|llms\\.txt|\\.well-known/|robots\\.txt|sitemap\\.xml|sitemap_index\\.xml|sitemap\\.txt).*)",
+      "source": "/((?!api/|__/|_vercel/|assets/|favicon\\.svg|favicon\\.ico|apple-touch-icon\\.png|pwa-[^/]+\\.png|manifest\\.webmanifest|sw\\.js|dev-sw\\.js|registerSW\\.js|workbox-[^/]+\\.js|llms\\.txt|\\.well-known/|robots\\.txt|sitemap\\.xml|sitemap_index\\.xml|sitemap\\.txt).*)",
       "destination": "/index.html"
     }
   ],
@@ -42,6 +42,21 @@
         { "key": "Content-Type", "value": "application/json; charset=utf-8" },
         { "key": "Cache-Control", "value": "public, max-age=3600" },
         { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Content-Type", "value": "application/javascript; charset=utf-8" },
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
       ]
     },
     {

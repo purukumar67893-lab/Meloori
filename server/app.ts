@@ -4,11 +4,8 @@ import path from 'path';
 import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { GoogleGenAI } from '@google/genai';
-import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { Innertube, Log, Parser } from 'youtubei.js';
 import type {
-  AiGenerationMode,
   AlbumDetailResponse,
   ArtistDetailResponse,
   ArtistRef,
@@ -1159,6 +1156,8 @@ const PROD_HTML_CSP = [
   "connect-src 'self' https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://*.firebaseapp.com https://accounts.google.com https://www.google.com https://va.vercel-scripts.com https://vitals.vercel-insights.com",
   "media-src 'self' https://*.saavncdn.com blob: data:",
   "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://*.firebaseapp.com https://accounts.google.com https://www.google.com",
+  "worker-src 'self'",
+  "manifest-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -1347,13 +1346,6 @@ const ROUTE_SEO_META: Record<
     canonicalPath: '/auth',
     robots: 'noindex, nofollow',
   },
-  '/studio': {
-    title: 'AI Music Studio | Meloori',
-    description: 'Create mood-matched playlists, write original lyrics, and explore music production insights with Meloori AI Studio.',
-    ogType: 'website',
-    canonicalPath: '/studio',
-    robots: 'noindex, nofollow',
-  },
 };
 
 function escapeHtmlAttr(str: string): string {
@@ -1380,7 +1372,7 @@ function resolveRouteSeoMeta(reqPath: string) {
         },
       };
     }
-    if (cleanPath === '/library' || cleanPath === '/account' || cleanPath === '/auth' || cleanPath === '/studio') {
+    if (cleanPath === '/library' || cleanPath === '/account' || cleanPath === '/auth') {
       return { ...base, schema: null };
     }
     if (cleanPath === '/songs' || cleanPath === '/charts') {
@@ -1909,6 +1901,146 @@ export async function createApiApp(): Promise<express.Express> {
     }
   }
 
+  function isUpstreamRateLimitedError(err: unknown): boolean {
+    const msg =
+      err instanceof Error
+        ? `${err.message} ${String((err as { info?: unknown }).info || '')}`
+        : String(err || '');
+    return /status code 403|status code 429|automated queries|Too Many Requests/i.test(msg);
+  }
+
+  function parseUpNextContents(contents: unknown[]): TrackItem[] {
+    const tracks: TrackItem[] = [];
+    for (const raw of contents || []) {
+      const item = raw as Record<string, unknown>;
+      const id = typeof item.video_id === 'string' ? item.video_id : '';
+      if (!id) continue;
+      const title = extractText(item.title) || 'Untitled';
+      const byline = extractText(item.short_byline);
+      const duration = extractText(item.length_text);
+      const thumbnail = extractThumbnail(item, 544);
+
+      const artists: ArtistRef[] = [];
+      const bylineObj = item.short_byline as Record<string, unknown> | undefined;
+      if (bylineObj && Array.isArray(bylineObj.runs)) {
+        for (const run of bylineObj.runs as Array<Record<string, unknown>>) {
+          const runText = extractText(run.text).trim();
+          const browseId = String(
+            ((run.endpoint as Record<string, unknown> | undefined)?.payload as Record<string, unknown> | undefined)
+              ?.browseId || ''
+          );
+          if (browseId.startsWith('UC') && runText) {
+            artists.push({ name: runText, id: browseId });
+          }
+        }
+      }
+      if (artists.length === 0) {
+        artists.push({ name: byline.split('•')[0]?.trim() || 'Meloori' });
+      }
+
+      tracks.push({
+        id,
+        title,
+        artists,
+        duration: duration || undefined,
+        thumbnail,
+        itemType: 'song',
+      });
+    }
+    return tracks;
+  }
+
+  async function getBrowseRadioTrackPool(yt: Innertube): Promise<TrackItem[]> {
+    const cacheKey = 'browse-radio-pool';
+    const cached = getCached<TrackItem[]>(cacheKey);
+    if (cached) return cached;
+
+    const [hitsRes, globalRes, exploreRes] = await Promise.allSettled([
+      fetchLivePlaylistTracks(yt, TODAYS_HITS_PLAYLIST_ID, false),
+      fetchLivePlaylistTracks(yt, GLOBAL_TOP_100_PLAYLIST_ID, false),
+      yt.music.getExplore(),
+    ]);
+
+    const pool: TrackItem[] = [];
+    if (hitsRes.status === 'fulfilled') pool.push(...hitsRes.value);
+    if (globalRes.status === 'fulfilled') pool.push(...globalRes.value);
+    if (exploreRes.status === 'fulfilled' && exploreRes.value?.sections) {
+      const sections = normalizeSectionList(exploreRes.value.sections as unknown[]);
+      for (const sec of sections) {
+        if (sec.tracks?.length) pool.push(...sec.tracks);
+      }
+    }
+
+    const deduped = dedupeTracks(pool);
+    if (deduped.length > 0) {
+      setCached(cacheKey, deduped, 10 * 60 * 1000);
+    }
+    return deduped;
+  }
+
+  async function buildFallbackRadioTracks(
+    yt: Innertube,
+    excludeVideoId: string,
+    hints?: { title?: string; artist?: string; artistId?: string }
+  ): Promise<TrackItem[]> {
+    const artistTracks: TrackItem[] = [];
+    const artistId = (hints?.artistId || '').trim();
+    if (artistId.startsWith('UC')) {
+      try {
+        const artistData = await yt.music.getArtist(artistId);
+        for (const sec of (artistData.sections as unknown as Array<Record<string, unknown>>) || []) {
+          const secType = String(sec.type || '');
+          const secTitle = extractText(sec.title || (sec.header as Record<string, unknown> | undefined)?.title).toLowerCase();
+          if (secType === 'MusicShelf' || secTitle.includes('song') || secTitle.includes('top')) {
+            const contents = Array.isArray(sec.contents) ? sec.contents : [];
+            for (const c of contents) {
+              const t = normalizeTrack(c);
+              if (t && t.id !== excludeVideoId) artistTracks.push(t);
+            }
+          }
+        }
+      } catch {
+        // Ignore artist browse error and continue with global radio pool
+      }
+    }
+
+    let hintTitle = (hints?.title || '').trim();
+    let hintArtist = (hints?.artist || '').trim();
+    if (!hintTitle && !hintArtist) {
+      const oembed = await fetchYouTubeOEmbedMetadata(excludeVideoId);
+      if (oembed) {
+        hintTitle = oembed.title;
+        hintArtist = oembed.artist;
+      }
+    }
+
+    const pool = await getBrowseRadioTrackPool(yt);
+    const filteredPool = pool.filter((t) => t.id !== excludeVideoId);
+
+    const queryTokens = cleanMatchText(`${hintTitle} ${hintArtist}`)
+      .split(' ')
+      .filter((w) => w.length >= 3);
+
+    const matchingTracks: TrackItem[] = [];
+    const remainingTracks: TrackItem[] = [];
+
+    for (const track of filteredPool) {
+      if (queryTokens.length > 0) {
+        const hay = cleanMatchText(`${track.title} ${track.artists.map((a) => a.name).join(' ')}`);
+        if (queryTokens.some((tok) => hay.includes(tok))) {
+          matchingTracks.push(track);
+          continue;
+        }
+      }
+      remainingTracks.push(track);
+    }
+
+    const shuffledRemaining = seededShuffle(remainingTracks, `radio:${excludeVideoId}`);
+    return dedupeTracks([...artistTracks, ...matchingTracks, ...shuffledRemaining])
+      .filter((t) => t.id !== excludeVideoId)
+      .slice(0, 24);
+  }
+
   function buildDailyPopularTracks(
     dateKey: string,
     exploreTrending: TrackItem[],
@@ -2361,11 +2493,26 @@ export async function createApiApp(): Promise<express.Express> {
           topResult = tracks[0] || artists[0] || albums[0] || null;
         }
 
+        let resolvedTracks = tracks;
+        if (resolvedTracks.length === 0 && !topResult) {
+          const tokens = cleanMatchText(q).split(' ').filter((w) => w.length >= 2);
+          if (tokens.length > 0) {
+            const pool = await getBrowseRadioTrackPool(yt);
+            resolvedTracks = pool
+              .filter((t) => {
+                const hay = cleanMatchText(`${t.title} ${t.artists.map((a) => a.name).join(' ')}`);
+                return tokens.every((tok) => hay.includes(tok));
+              })
+              .slice(0, 20);
+            if (!topResult && resolvedTracks.length > 0) topResult = resolvedTracks[0];
+          }
+        }
+
         const response: SearchResponse = {
           query: q,
           type,
           topResult,
-          tracks,
+          tracks: resolvedTracks,
           albums,
           artists,
           playlists,
@@ -2374,21 +2521,36 @@ export async function createApiApp(): Promise<express.Express> {
         return res.json(setCached(cacheKey, response, 2 * 60 * 1000));
       }
 
-      const typedRes = await yt.music.search(q, { type });
-      const shelf = (typedRes.contents as Array<Record<string, unknown>> | undefined)?.find(
+      const typedRes = await yt.music.search(q, { type }).catch(() => null);
+      const shelf = (typedRes?.contents as Array<Record<string, unknown>> | undefined)?.find(
         (c) => c.type === 'MusicShelf'
       );
       const rawItems = Array.isArray(shelf?.contents) ? shelf.contents : [];
       const nextToken = saveContinuation(typedRes);
 
+      let typedTracks =
+        type === 'song' || type === 'video'
+          ? rawItems.map((i) => normalizeTrack(i)).filter((t): t is TrackItem => t !== null)
+          : [];
+
+      if ((type === 'song' || type === 'video') && typedTracks.length === 0) {
+        const tokens = cleanMatchText(q).split(' ').filter((w) => w.length >= 2);
+        if (tokens.length > 0) {
+          const pool = await getBrowseRadioTrackPool(yt);
+          typedTracks = pool
+            .filter((t) => {
+              const hay = cleanMatchText(`${t.title} ${t.artists.map((a) => a.name).join(' ')}`);
+              return tokens.every((tok) => hay.includes(tok));
+            })
+            .slice(0, 20);
+        }
+      }
+
       const response: SearchResponse = {
         query: q,
         type,
         topResult: null,
-        tracks:
-          type === 'song' || type === 'video'
-            ? rawItems.map((i) => normalizeTrack(i)).filter((t): t is TrackItem => t !== null)
-            : [],
+        tracks: typedTracks,
         albums:
           type === 'album'
             ? rawItems.map((i) => normalizeCard(i)).filter((c): c is MediaCardItem => c !== null)
@@ -2406,8 +2568,18 @@ export async function createApiApp(): Promise<express.Express> {
 
       return res.json(setCached(cacheKey, response, 2 * 60 * 1000));
     } catch (err) {
-      console.error('Error searching Meloori:', err);
-      return res.status(500).json({ error: 'Search failed on Meloori' });
+      if (!isUpstreamRateLimitedError(err)) {
+        console.error('Error searching Meloori:', err);
+      }
+      return res.json({
+        query: String(req.query.q || '').trim(),
+        type: (String(req.query.type || 'all') as SearchFilterType) || 'all',
+        topResult: null,
+        tracks: [],
+        albums: [],
+        artists: [],
+        playlists: [],
+      } satisfies SearchResponse);
     }
   });
 
@@ -2496,15 +2668,31 @@ export async function createApiApp(): Promise<express.Express> {
 
       const candidates = [...extractShelf(songsRes), ...extractShelf(videosRes)];
       const seen = new Set<string>();
-      const unique = candidates.filter((t) => {
+      let unique = candidates.filter((t) => {
         if (seen.has(t.id)) return false;
         seen.add(t.id);
         return true;
       });
 
+      if (unique.length === 0) {
+        const tokens = cleanMatchText(`${title} ${artist}`)
+          .split(' ')
+          .filter((w) => w.length >= 3);
+        if (tokens.length > 0) {
+          const pool = await getBrowseRadioTrackPool(yt);
+          unique = pool.filter((t) => {
+            if (t.id === excludeId) return false;
+            const hay = cleanMatchText(`${t.title} ${t.artists.map((a) => a.name).join(' ')}`);
+            return tokens.some((tok) => hay.includes(tok));
+          });
+        }
+      }
+
       return res.json({ tracks: unique.slice(0, 5) });
     } catch (err) {
-      console.error('Error finding playable fallback:', err);
+      if (!isUpstreamRateLimitedError(err)) {
+        console.error('Error finding playable fallback:', err);
+      }
       return res.json({ tracks: [] });
     }
   });
@@ -2671,57 +2859,45 @@ export async function createApiApp(): Promise<express.Express> {
 
   // 9. Up Next / Radio Queue
   app.get('/api/ytmusic/up-next/:videoId', async (req, res) => {
+    const videoId = String(req.params.videoId || '').trim();
+    const titleHint = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 180) : '';
+    const artistHint = typeof req.query.artist === 'string' ? req.query.artist.trim().slice(0, 120) : '';
+    const artistIdHint = typeof req.query.artistId === 'string' ? req.query.artistId.trim().slice(0, 64) : '';
+
     try {
-      const videoId = req.params.videoId;
       const cacheKey = `upnext:${videoId}`;
       const cached = getCached<{ tracks: TrackItem[] }>(cacheKey);
       if (cached) return res.json(cached);
 
       const yt = await getYouTubeClient();
-      const upNext = await yt.music.getUpNext(videoId);
-      const tracks: TrackItem[] = [];
+      let tracks: TrackItem[] = [];
 
-      for (const raw of (upNext.contents as unknown[]) || []) {
-        const item = raw as Record<string, unknown>;
-        const id = typeof item.video_id === 'string' ? item.video_id : '';
-        if (!id) continue;
-        const title = extractText(item.title) || 'Untitled';
-        const byline = extractText(item.short_byline);
-        const duration = extractText(item.length_text);
-        const thumbnail = extractThumbnail(item, 544);
-
-        const artists: ArtistRef[] = [];
-        const bylineObj = item.short_byline as Record<string, unknown> | undefined;
-        if (bylineObj && Array.isArray(bylineObj.runs)) {
-          for (const run of bylineObj.runs as Array<Record<string, unknown>>) {
-            const runText = extractText(run.text).trim();
-            const browseId = String(
-              ((run.endpoint as Record<string, unknown> | undefined)?.payload as Record<string, unknown> | undefined)
-                ?.browseId || ''
-            );
-            if (browseId.startsWith('UC') && runText) {
-              artists.push({ name: runText, id: browseId });
-            }
-          }
+      try {
+        const upNext = await yt.music.getUpNext(videoId);
+        tracks = parseUpNextContents((upNext.contents as unknown[]) || []);
+      } catch (err) {
+        if (!isUpstreamRateLimitedError(err)) {
+          console.warn('Up Next upstream unavailable, using radio fallback:', err instanceof Error ? err.message : err);
         }
-        if (artists.length === 0) {
-          artists.push({ name: byline.split('•')[0]?.trim() || 'Meloori' });
-        }
+      }
 
-        tracks.push({
-          id,
-          title,
-          artists,
-          duration: duration || undefined,
-          thumbnail,
-          itemType: 'song',
+      if (tracks.length === 0) {
+        tracks = await buildFallbackRadioTracks(yt, videoId, {
+          title: titleHint,
+          artist: artistHint,
+          artistId: artistIdHint,
         });
       }
 
-      return res.json(setCached(cacheKey, { tracks }, 5 * 60 * 1000));
+      if (tracks.length > 0) {
+        return res.json(setCached(cacheKey, { tracks }, 5 * 60 * 1000));
+      }
+      return res.json({ tracks: [] });
     } catch (err) {
-      console.error('Error fetching up next:', err);
-      return res.status(500).json({ error: 'Failed to load Up Next queue' });
+      if (!isUpstreamRateLimitedError(err)) {
+        console.warn('Error fetching up next:', err instanceof Error ? err.message : err);
+      }
+      return res.json({ tracks: [] });
     }
   });
 
@@ -2739,45 +2915,10 @@ export async function createApiApp(): Promise<express.Express> {
         yt.music.getUpNext(videoId),
       ]);
 
-      const relatedTracks: TrackItem[] = [];
-      if (upNextRes.status === 'fulfilled') {
-        for (const raw of (upNextRes.value.contents as unknown[]) || []) {
-          const item = raw as Record<string, unknown>;
-          const id = typeof item.video_id === 'string' ? item.video_id : '';
-          if (!id) continue;
-          const title = extractText(item.title) || 'Untitled';
-          const byline = extractText(item.short_byline);
-          const duration = extractText(item.length_text);
-          const thumbnail = extractThumbnail(item, 544);
-
-          const artists: ArtistRef[] = [];
-          const bylineObj = item.short_byline as Record<string, unknown> | undefined;
-          if (bylineObj && Array.isArray(bylineObj.runs)) {
-            for (const run of bylineObj.runs as Array<Record<string, unknown>>) {
-              const runText = extractText(run.text).trim();
-              const browseId = String(
-                ((run.endpoint as Record<string, unknown> | undefined)?.payload as Record<string, unknown> | undefined)
-                  ?.browseId || ''
-              );
-              if (browseId.startsWith('UC') && runText) {
-                artists.push({ name: runText, id: browseId });
-              }
-            }
-          }
-          if (artists.length === 0) {
-            artists.push({ name: byline.split('•')[0]?.trim() || 'Meloori' });
-          }
-
-          relatedTracks.push({
-            id,
-            title,
-            artists,
-            duration: duration || undefined,
-            thumbnail,
-            itemType: 'song',
-          });
-        }
-      }
+      let relatedTracks: TrackItem[] =
+        upNextRes.status === 'fulfilled'
+          ? parseUpNextContents((upNextRes.value.contents as unknown[]) || [])
+          : [];
 
       const matchedFromUpNext = relatedTracks.find((t) => t.id === videoId) || null;
       const basicInfo =
@@ -2793,6 +2934,11 @@ export async function createApiApp(): Promise<express.Express> {
               };
             })?.basic_info
           : undefined;
+
+      const oembed =
+        !basicInfo?.title && !matchedFromUpNext
+          ? await fetchYouTubeOEmbedMetadata(videoId)
+          : null;
 
       const infoThumbs = Array.isArray(basicInfo?.thumbnail) ? basicInfo.thumbnail : [];
       const bestThumb =
@@ -2818,7 +2964,11 @@ export async function createApiApp(): Promise<express.Express> {
           ? matchedFromUpNext.artists
           : [
               {
-                name: basicInfo?.author || matchedFromUpNext?.artists?.[0]?.name || 'Meloori',
+                name:
+                  basicInfo?.author ||
+                  oembed?.artist?.replace(/\s*-\s*topic$/i, '').trim() ||
+                  matchedFromUpNext?.artists?.[0]?.name ||
+                  'Meloori Artist',
                 ...(basicInfo?.channel_id ? { id: basicInfo.channel_id } : {}),
               },
             ];
@@ -2834,18 +2984,21 @@ export async function createApiApp(): Promise<express.Express> {
           }
         : {
             id: videoId,
-            title: basicInfo?.title || 'Song on Meloori',
-            artists: [
-              {
-                name: basicInfo?.author || 'Meloori Artist',
-                ...(basicInfo?.channel_id ? { id: basicInfo.channel_id } : {}),
-              },
-            ],
+            title: basicInfo?.title || oembed?.title || 'Song on Meloori',
+            artists: resolvedArtists,
             thumbnail: bestThumb,
             durationSeconds: durationSec,
             duration: durationSec ? formatSecs(durationSec) : undefined,
             itemType: 'song',
           };
+
+      if (relatedTracks.filter((t) => t.id !== videoId).length === 0) {
+        relatedTracks = await buildFallbackRadioTracks(yt, videoId, {
+          title: track.title,
+          artist: track.artists[0]?.name,
+          artistId: track.artists[0]?.id,
+        });
+      }
 
       const payload = {
         track,
@@ -3074,303 +3227,6 @@ export async function createApiApp(): Promise<express.Express> {
 
   app.head('/api/ytmusic/stream/:videoId', handleAudioStreamRequest);
   app.get('/api/ytmusic/stream/:videoId', handleAudioStreamRequest);
-
-  // 10c. AI Music Studio (Server-Side Gemini API + Firebase ID Token Verification + Daily 15-Credit Guard)
-  const FIREBASE_JWKS = createRemoteJWKSet(
-    new URL('https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com')
-  );
-  let cachedFirebaseProjectId: string | null = null;
-  function getFirebaseProjectId(): string {
-    if (cachedFirebaseProjectId) return cachedFirebaseProjectId;
-    try {
-      const cfgPath = resolveProjectFile('firebase-applet-config.json');
-      if (cfgPath) {
-        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: unknown };
-        if (typeof parsed.projectId === 'string' && parsed.projectId.trim()) {
-          cachedFirebaseProjectId = parsed.projectId.trim();
-          return cachedFirebaseProjectId;
-        }
-      }
-    } catch {
-      // Fallback below
-    }
-    cachedFirebaseProjectId = 'xenodochial-sandbox-1zbz0';
-    return cachedFirebaseProjectId;
-  }
-
-  const DAILY_AI_LIMIT = 15;
-  const serverAiQuota = new Map<string, number>();
-
-  function getServerPeriodKey(tzCandidate?: string): string {
-    const tz =
-      typeof tzCandidate === 'string' && tzCandidate.trim().length >= 2 && tzCandidate.trim().length <= 64
-        ? tzCandidate.trim()
-        : process.env.USAGE_TIMEZONE || 'UTC';
-    try {
-      const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: tz,
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).formatToParts(new Date());
-      const y = parts.find((p) => p.type === 'year')?.value;
-      const m = parts.find((p) => p.type === 'month')?.value;
-      const d = parts.find((p) => p.type === 'day')?.value;
-      if (y && m && d) return `${y}-${m}-${d}`;
-    } catch {
-      // Fall back to UTC date key
-    }
-    return new Date().toISOString().slice(0, 10);
-  }
-
-  async function verifyFirebaseBearerToken(req: express.Request): Promise<{ uid: string; emailVerified: boolean } | null> {
-    const authHeader = String(req.headers.authorization || '').trim();
-    const match = /^Bearer\s+(.+)$/i.exec(authHeader);
-    if (!match?.[1]) return null;
-    const token = match[1].trim();
-    const projectId = getFirebaseProjectId();
-    const { payload } = await jwtVerify(token, FIREBASE_JWKS, {
-      issuer: `https://securetoken.google.com/${projectId}`,
-      audience: projectId,
-    });
-    const uid = typeof payload.sub === 'string' ? payload.sub.trim() : '';
-    if (!uid) return null;
-    const emailVerified = payload.email_verified === true;
-    return { uid, emailVerified };
-  }
-
-  app.post('/api/ai/generate', async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store, max-age=0');
-
-    let caller: { uid: string; emailVerified: boolean } | null = null;
-    try {
-      caller = await verifyFirebaseBearerToken(req);
-    } catch {
-      return res.status(401).json({ error: 'Invalid or expired sign-in session. Please sign in again.' });
-    }
-
-    if (!caller) {
-      return res.status(401).json({ error: 'Sign in with a Meloori account to use AI Music Studio.' });
-    }
-    if (!caller.emailVerified) {
-      return res.status(403).json({ error: 'Please verify your email address before using AI Music Studio.' });
-    }
-
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const rawMode = String(body.mode || '').trim();
-    if (rawMode !== 'playlist' && rawMode !== 'lyrics' && rawMode !== 'insight') {
-      return res.status(400).json({ error: 'Invalid AI Studio mode. Choose playlist, lyrics, or insight.' });
-    }
-    const mode: AiGenerationMode = rawMode;
-
-    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
-    if (!prompt || prompt.length > 500) {
-      return res.status(400).json({ error: 'Please enter a prompt between 1 and 500 characters.' });
-    }
-
-    const mood = typeof body.mood === 'string' ? body.mood.trim().slice(0, 80) : '';
-    const genre = typeof body.genre === 'string' ? body.genre.trim().slice(0, 80) : '';
-    const language = typeof body.language === 'string' ? body.language.trim().slice(0, 60) : '';
-    const trackTitle = typeof body.trackTitle === 'string' ? body.trackTitle.trim().slice(0, 160) : '';
-    const trackArtist = typeof body.trackArtist === 'string' ? body.trackArtist.trim().slice(0, 120) : '';
-    const timezone = typeof body.timezone === 'string' ? body.timezone.trim().slice(0, 64) : undefined;
-
-    const periodKey = getServerPeriodKey(timezone);
-    const quotaKey = `${caller.uid}:${periodKey}`;
-    const usedTodayInMem = serverAiQuota.get(quotaKey) ?? 0;
-    if (usedTodayInMem >= DAILY_AI_LIMIT) {
-      return res.status(429).json({
-        error: 'Daily limit of 15 AI credits reached. Your credits reset at midnight.',
-      });
-    }
-
-    const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
-    if (!geminiApiKey) {
-      return res.status(503).json({
-        error: 'AI Music Studio is not configured yet (GEMINI_API_KEY missing on server). No credits were used.',
-      });
-    }
-
-    try {
-      const ai = new GoogleGenAI({
-        apiKey: geminiApiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-
-      const contextLines = [
-        mood ? `Mood: ${mood}` : '',
-        genre ? `Genre: ${genre}` : '',
-        language ? `Language: ${language}` : '',
-        trackTitle ? `Reference Track: ${trackTitle}${trackArtist ? ` by ${trackArtist}` : ''}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      if (mode === 'playlist') {
-        const interaction = await ai.interactions.create({
-          model: 'gemini-4-hydrogen',
-          system_instruction:
-            'You are Meloori AI Music Curator. Recommend 6 to 8 real, widely available songs matching the listener request. Keep titles concise and evocative, write a short vibe note per song, and avoid markdown formatting inside JSON values.',
-          input: `Listener request: ${prompt}\n${contextLines ? `\nContext:\n${contextLines}` : ''}`,
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                title: { type: 'string', description: 'Short catchy playlist title under 70 characters.' },
-                summary: { type: 'string', description: '2-sentence playlist mood description.' },
-                tracks: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      title: { type: 'string' },
-                      artist: { type: 'string' },
-                      note: { type: 'string' },
-                    },
-                    required: ['title', 'artist', 'note'],
-                  },
-                },
-              },
-              required: ['title', 'summary', 'tracks'],
-            },
-          },
-        });
-
-        const rawJson = interaction.output_text?.trim() || '';
-        if (!rawJson) {
-          return res.status(502).json({ error: 'AI returned an empty response. No credits were deducted.' });
-        }
-
-        const parsed = JSON.parse(rawJson) as {
-          title?: unknown;
-          summary?: unknown;
-          tracks?: Array<{ title?: unknown; artist?: unknown; note?: unknown }>;
-        };
-
-        const playlistTitle =
-          typeof parsed.title === 'string' && parsed.title.trim()
-            ? parsed.title.trim().slice(0, 150)
-            : 'Meloori AI Mix';
-        const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
-        const suggestedList = Array.isArray(parsed.tracks) ? parsed.tracks.slice(0, 8) : [];
-
-        // Enrich suggested songs with real playable tracks from Meloori catalog
-        const yt = await getYouTubeClient();
-        const searchResults = await Promise.allSettled(
-          suggestedList.map(async (item) => {
-            const sTitle = typeof item.title === 'string' ? item.title.trim() : '';
-            const sArtist = typeof item.artist === 'string' ? item.artist.trim() : '';
-            if (!sTitle) return null;
-            const searchQuery = sArtist ? `${sTitle} ${sArtist}` : sTitle;
-            const resObj = await yt.music.search(searchQuery, { type: 'song' });
-            const shelf = (resObj?.contents as Array<Record<string, unknown>> | undefined)?.find(
-              (c) => c.type === 'MusicShelf'
-            );
-            const firstItem = Array.isArray(shelf?.contents) ? shelf.contents[0] : undefined;
-            return firstItem ? normalizeTrack(firstItem) : null;
-          })
-        );
-
-        const seenIds = new Set<string>();
-        const tracks: TrackItem[] = [];
-        for (const r of searchResults) {
-          if (r.status === 'fulfilled' && r.value && !seenIds.has(r.value.id)) {
-            seenIds.add(r.value.id);
-            tracks.push(r.value);
-          }
-        }
-
-        const formattedLines = [
-          summary,
-          '',
-          ...suggestedList
-            .map((item, idx) => {
-              const t = typeof item.title === 'string' ? item.title.trim() : '';
-              const a = typeof item.artist === 'string' ? item.artist.trim() : '';
-              const n = typeof item.note === 'string' ? item.note.trim() : '';
-              if (!t) return '';
-              return `${idx + 1}. ${t}${a ? ` — ${a}` : ''}${n ? `\n   ${n}` : ''}`;
-            })
-            .filter(Boolean),
-        ]
-          .join('\n')
-          .trim()
-          .slice(0, 9500);
-
-        serverAiQuota.set(quotaKey, usedTodayInMem + 1);
-        return res.json({
-          mode,
-          title: playlistTitle,
-          content: formattedLines || playlistTitle,
-          tracks,
-        });
-      }
-
-      if (mode === 'lyrics') {
-        const interaction = await ai.interactions.create({
-          model: 'gemini-4-hydrogen',
-          system_instruction:
-            'You are a songwriter for Meloori ("Every Mood Has a Melody"). Write original, expressive, singable lyrics formatted with clean section headers like [Verse 1], [Chorus], [Verse 2], [Bridge], [Outro]. Start the first line with "Title: <Song Title>". Keep under 600 words.',
-          input: `Song concept: ${prompt}\n${contextLines ? `\nStyle & Context:\n${contextLines}` : ''}`,
-          store: false,
-        });
-
-        const rawText = interaction.output_text?.trim() || '';
-        if (!rawText) {
-          return res.status(502).json({ error: 'AI returned empty lyrics. No credits were deducted.' });
-        }
-
-        const firstLine = rawText.split('\n')[0]?.trim() || '';
-        const titleMatch = /^Title:\s*(.+)$/i.exec(firstLine);
-        const title = (titleMatch?.[1]?.trim() || `Original Lyrics: ${prompt}`).slice(0, 150);
-        const content = (titleMatch ? rawText.split('\n').slice(1).join('\n').trim() : rawText).slice(0, 9500);
-
-        serverAiQuota.set(quotaKey, usedTodayInMem + 1);
-        return res.json({
-          mode,
-          title,
-          content: content || rawText.slice(0, 9500),
-          tracks: [],
-        });
-      }
-
-      // mode === 'insight'
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        system_instruction:
-          'You are Meloori Musicologist & Producer. Provide an engaging breakdown covering sonic mood, tempo/rhythm feel, instrumentation, vocal/melodic dynamics, and ideal listening atmosphere. Start the first line with "Title: <Concise Heading>". Keep it structured and under 500 words.',
-        input: `Analyze / advise on: ${prompt}\n${contextLines ? `\nContext:\n${contextLines}` : ''}`,
-        store: false,
-      });
-
-      const rawText = interaction.output_text?.trim() || '';
-      if (!rawText) {
-        return res.status(502).json({ error: 'AI returned an empty breakdown. No credits were deducted.' });
-      }
-
-      const firstLine = rawText.split('\n')[0]?.trim() || '';
-      const titleMatch = /^Title:\s*(.+)$/i.exec(firstLine);
-      const title = (titleMatch?.[1]?.trim() || `Music Breakdown: ${prompt}`).slice(0, 150);
-      const content = (titleMatch ? rawText.split('\n').slice(1).join('\n').trim() : rawText).slice(0, 9500);
-
-      serverAiQuota.set(quotaKey, usedTodayInMem + 1);
-      return res.json({
-        mode,
-        title,
-        content: content || rawText.slice(0, 9500),
-        tracks: [],
-      });
-    } catch (err) {
-      console.error('AI Music Studio generation error:', err);
-      const msg = err instanceof Error ? err.message : 'AI generation failed';
-      return res.status(500).json({
-        error: `AI Music Studio could not complete your request (${msg}). No credits were deducted.`,
-      });
-    }
-  });
 
   // Return clean JSON 404 for unknown /api/* paths
   app.all('/api/*', (_req, res) => {

@@ -152,34 +152,6 @@ export interface SongDetailResponse {
 
 export type AuthMode = 'signin' | 'signup' | 'forgot' | 'verify' | 'reset';
 
-export type AiGenerationMode = 'playlist' | 'lyrics' | 'insight';
-
-export interface UserUsageData {
-  uid: string;
-  dailyLimit: number;
-  usedCredits: number;
-  remainingCredits: number;
-  periodKey: string;
-  timezone: string;
-  nextResetAtMs: number;
-  totalLifetimeGenerations: number;
-  lastResetAt?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface AiGenerationRecord {
-  id: string;
-  uid: string;
-  mode: AiGenerationMode;
-  prompt: string;
-  title: string;
-  content: string;
-  periodKey: string;
-  createdAt: string;
-  tracks?: TrackItem[];
-}
-
 export interface UserProfileData {
   uid: string;
   displayName: string;
@@ -202,7 +174,6 @@ export type ViewRoute =
   | { view: 'artists' }
   | { view: 'playlists'; selectedMood?: MoodCategory }
   | { view: 'moods'; selectedMood?: MoodCategory }
-  | { view: 'studio'; initialMode?: AiGenerationMode; initialPrompt?: string }
   | { view: 'library'; tab?: 'liked' | 'playlists' | 'recent'; playlistId?: string }
   | { view: 'account' }
   | { view: 'auth'; mode?: AuthMode; redirectTo?: ViewRoute; oobCode?: string }

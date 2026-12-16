@@ -16,7 +16,6 @@ import {
   createPlaylistInFirestore,
   deletePlaylistInFirestore,
   formatFirebaseAuthError,
-  loadAiGenerationsHistory,
   loadUserLibrary,
   recordRecentTrackToFirestore,
   removeLikedTrackFromFirestore,
@@ -26,12 +25,10 @@ import {
   signOutUser,
   subscribeAuthState,
   syncSignedInUserProfile,
-  syncUserUsage,
   type AuthUser,
 } from './lib/firebase';
 import { libraryStorage } from './lib/storage';
 import type {
-  AiGenerationRecord,
   AuthMode,
   ExploreResponse,
   HomeFeedResponse,
@@ -41,9 +38,10 @@ import type {
   TrackItem,
   UserPlaylist,
   UserProfileData,
-  UserUsageData,
   ViewRoute,
 } from './types/music';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { PlayerBar } from './components/PlayerBar';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
@@ -88,9 +86,6 @@ const SearchView = lazy(() =>
 );
 const SongView = lazy(() =>
   import('./views/SongView').then((m) => ({ default: m.SongView }))
-);
-const StudioView = lazy(() =>
-  import('./views/StudioView').then((m) => ({ default: m.StudioView }))
 );
 
 const AUTH_REDIRECT_STORAGE_KEY = 'meloori_auth_redirect_v1';
@@ -182,8 +177,6 @@ function routeFromLocation(pathname: string, search: string): ViewRoute {
       return { view: 'moods' };
     case '/library':
       return { view: 'library' };
-    case '/studio':
-      return { view: 'studio' };
     case '/account':
     case '/profile':
       return { view: 'account' };
@@ -222,8 +215,6 @@ function pathnameFromRoute(next: ViewRoute): string | null {
       return next.selectedMood ? null : '/moods';
     case 'library':
       return !next.tab && !next.playlistId ? '/library' : null;
-    case 'studio':
-      return '/studio';
     case 'account':
       return '/account';
     case 'auth':
@@ -440,8 +431,6 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [librarySyncError, setLibrarySyncError] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileData | null>(null);
-  const [userUsage, setUserUsage] = useState<UserUsageData | null>(null);
-  const [aiHistory, setAiHistory] = useState<AiGenerationRecord[]>([]);
   const [likedTracks, setLikedTracks] = useState<TrackItem[]>([]);
   const [recentTracks, setRecentTracks] = useState<TrackItem[]>([]);
   const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>([]);
@@ -473,26 +462,10 @@ export default function App() {
         const profile = await syncSignedInUserProfile(user);
         if (profile) setUserProfile(profile);
 
-        const [libResult, usageResult, historyResult] = await Promise.allSettled([
-          loadUserLibrary(user.uid),
-          syncUserUsage(user.uid, profile?.timezone),
-          loadAiGenerationsHistory(user.uid),
-        ]);
-
-        if (libResult.status === 'fulfilled') {
-          setLikedTracks(libResult.value.likedTracks);
-          setRecentTracks(libResult.value.recentTracks);
-          setUserPlaylists(libResult.value.userPlaylists);
-        } else {
-          setLibrarySyncError('Unable to load some synced library items right now.');
-        }
-
-        if (usageResult.status === 'fulfilled' && usageResult.value) {
-          setUserUsage(usageResult.value);
-        }
-        if (historyResult.status === 'fulfilled') {
-          setAiHistory(historyResult.value);
-        }
+        const lib = await loadUserLibrary(user.uid);
+        setLikedTracks(lib.likedTracks);
+        setRecentTracks(lib.recentTracks);
+        setUserPlaylists(lib.userPlaylists);
       } catch (err) {
         console.error('Failed to sync signed-in account data:', err);
         setLibrarySyncError('Unable to load your synced account data right now. Please retry.');
@@ -553,8 +526,6 @@ export default function App() {
         hydratingAccountRef.current = null;
         setLibrarySyncError(null);
         setUserProfile(null);
-        setUserUsage(null);
-        setAiHistory([]);
         setLikedTracks([]);
         setRecentTracks([]);
         setUserPlaylists([]);
@@ -584,16 +555,16 @@ export default function App() {
     navigate({ view: 'account' });
   }, [authUser, navigate, openAuth]);
 
-  const openStudio = useCallback(() => {
+  const openLibrary = useCallback(() => {
     if (!authUser) {
-      openAuth('signin', { view: 'studio' });
+      openAuth('signin', { view: 'library' });
       return;
     }
     if (!authUser.emailVerified) {
-      openAuth('verify', { view: 'studio' });
+      openAuth('verify', { view: 'library' });
       return;
     }
-    navigate({ view: 'studio' });
+    navigate({ view: 'library' });
   }, [authUser, navigate, openAuth]);
 
   const handleAuthResolved = useCallback(
@@ -651,7 +622,7 @@ export default function App() {
       await signOutUser();
       setPendingRedirect(null);
       const currentView = routeRef.current.view;
-      if (currentView === 'account' || currentView === 'library' || currentView === 'studio') {
+      if (currentView === 'account' || currentView === 'library') {
         navigate({ view: 'home' });
       }
     } catch (err) {
@@ -769,30 +740,6 @@ export default function App() {
       navigate({ view: 'library', tab: 'playlists' });
     },
     [authUser, navigate]
-  );
-
-  const handleSaveGeneratedPlaylist = useCallback(
-    (name: string, description: string, tracks: TrackItem[]) => {
-      if (!authUser || !authUser.emailVerified) {
-        openAuth(authUser ? 'verify' : 'signin', { view: 'studio' });
-        return;
-      }
-      const coverUrl =
-        tracks.find((t) => t.thumbnail)?.thumbnail || '/assets/aistudio/IMG-20261215-WA0003_a17a709e.jpg';
-      const newPl: UserPlaylist = {
-        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-        name: name.trim().slice(0, 110) || 'AI Curated Playlist',
-        description: description.trim().slice(0, 280),
-        coverUrl,
-        createdAt: new Date().toISOString(),
-        tracks,
-      };
-      setUserPlaylists((prev) => [newPl, ...prev]);
-      void createPlaylistInFirestore(authUser.uid, newPl).catch((err) => {
-        console.error('Failed to save AI playlist in Firestore:', err);
-      });
-    },
-    [authUser, openAuth]
   );
 
   // Player & Queue State (restored across refreshes in paused state)
@@ -947,7 +894,11 @@ export default function App() {
     if (remaining <= 2 && seedTrack && replenishingForRef.current !== seedTrack.id) {
       replenishingForRef.current = seedTrack.id;
       ytMusicApi
-        .getUpNext(seedTrack.id)
+        .getUpNext(seedTrack.id, {
+          title: seedTrack.title,
+          artist: seedTrack.artists?.[0]?.name,
+          artistId: seedTrack.artists?.[0]?.id,
+        })
         .then((res) => {
           if (!res.tracks?.length) return;
           setQueue((prev) => {
@@ -994,7 +945,11 @@ export default function App() {
         setQueueIndex(0);
         // Fetch live YouTube Music Up Next Radio
         ytMusicApi
-          .getUpNext(track.id)
+          .getUpNext(track.id, {
+            title: track.title,
+            artist: track.artists?.[0]?.name,
+            artistId: track.artists?.[0]?.id,
+          })
           .then((res) => {
             if (res.tracks && res.tracks.length > 0) {
               const radio = res.tracks.filter((t) => t.id !== track.id);
@@ -1326,8 +1281,6 @@ export default function App() {
         return route.selectedMood ? route.selectedMood.title : 'Moods & Genres';
       case 'library':
         return 'Library';
-      case 'studio':
-        return 'AI Music Studio';
       case 'account':
         return 'Account';
       case 'auth':
@@ -1478,12 +1431,6 @@ export default function App() {
         robots: 'noindex, follow',
         schema: null,
       },
-      studio: {
-        title: 'AI Music Studio | Meloori',
-        description: 'Create mood-matched playlists, original lyrics, and music breakdowns with Meloori AI Studio.',
-        robots: 'noindex, nofollow',
-        schema: null,
-      },
       account: {
         title: 'Account & Profile Settings | Meloori',
         description: 'Manage your Meloori account profile, music preferences, and security settings.',
@@ -1524,7 +1471,6 @@ export default function App() {
           userPlaylists={userPlaylists}
           likedCount={likedTracks.length}
           recentCount={recentTracks.length}
-          aiCreditsRemaining={userUsage ? userUsage.remainingCredits : null}
           authUser={authUser}
           authReady={authReady}
           authBusy={authBusy}
@@ -1551,10 +1497,8 @@ export default function App() {
             authUser={authUser}
             authReady={authReady}
             authBusy={authBusy}
-            aiCreditsRemaining={userUsage ? userUsage.remainingCredits : null}
             onOpenAuth={() => openAuth('signin')}
             onOpenAccount={openAccount}
-            onOpenStudio={openStudio}
             onSignOut={handleSignOut}
           />
 
@@ -1751,41 +1695,10 @@ export default function App() {
                         />
                       )}
 
-                    {route.view === 'studio' && (
-                      <StudioView
-                        authUser={authUser}
-                        authReady={authReady}
-                        userProfile={userProfile}
-                        usage={userUsage}
-                        history={aiHistory}
-                        currentTrack={currentTrack}
-                        isPlaying={isPlaying}
-                        likedIds={likedIds}
-                        userPlaylists={userPlaylists}
-                        onPlayTrack={playTrack}
-                        onToggleLike={toggleLike}
-                        onAddToQueue={handleAddToQueue}
-                        onAddToPlaylist={handleAddToPlaylist}
-                        onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
-                        onSaveGeneratedPlaylist={handleSaveGeneratedPlaylist}
-                        onUsageAndHistoryUpdated={(nextUsage, nextRecord) => {
-                          setUserUsage(nextUsage);
-                          setAiHistory((prev) => [nextRecord, ...prev.filter((item) => item.id !== nextRecord.id)]);
-                        }}
-                        onHistoryDeleted={(generationId) => {
-                          setAiHistory((prev) => prev.filter((item) => item.id !== generationId));
-                        }}
-                        onOpenAuth={(mode = 'signin') => openAuth(mode, { view: 'studio' })}
-                        onNavigate={navigate}
-                      />
-                    )}
-
                     {route.view === 'account' && authReady && authUser && authUser.emailVerified && (
                       <AccountView
                         authUser={authUser}
                         profile={userProfile}
-                        usage={userUsage}
-                        aiHistoryCount={aiHistory.length}
                         likedCount={likedTracks.length}
                         playlistsCount={userPlaylists.length}
                         recentCount={recentTracks.length}
@@ -1878,6 +1791,8 @@ export default function App() {
         trackTitle={currentTrack?.title}
       />
 
+      <OfflineIndicator />
+
       <PlayerBar
         track={currentTrack}
         isPlaying={isPlaying}
@@ -1909,6 +1824,14 @@ export default function App() {
         onOpenPanelTab={handleOpenPanelTab}
         onOpenNowPlaying={handleOpenNowPlaying}
         onNavigate={navigate}
+      />
+
+      <MobileBottomNav
+        route={route}
+        authUser={authUser}
+        onNavigate={navigate}
+        onOpenLibrary={openLibrary}
+        onOpenAccount={openAccount}
       />
 
       {nowPlayingOpen && (

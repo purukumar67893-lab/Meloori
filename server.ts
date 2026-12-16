@@ -32,10 +32,15 @@ async function startServer() {
         if (!result) return next();
         let code = result.code;
         if (hmrDisabled) {
-          code = code.replace(
-            'transport.connect(createHMRHandler(handleMessage));',
-            'Promise.resolve();'
-          );
+          code = code
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              'Promise.resolve();'
+            )
+            .replace(
+              'else throw new SendBeforeConnectError("send was called before connect");',
+              'else return;'
+            );
         } else {
           code = code.replace(
             'transport.connect(createHMRHandler(handleMessage));',
@@ -62,7 +67,14 @@ async function startServer() {
         lastModified: true,
         setHeaders: (res, filePath) => {
           const normalized = filePath.replace(/\\/g, '/');
-          if (normalized.includes('/dist/assets/')) {
+          if (normalized.endsWith('/sw.js')) {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Service-Worker-Allowed', '/');
+          } else if (normalized.endsWith('/manifest.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+          } else if (normalized.includes('/dist/assets/')) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           } else if (/\.(?:svg|png|jpg|jpeg|webp|ico|woff2)$/i.test(normalized)) {
             res.setHeader('Cache-Control', 'public, max-age=604800');

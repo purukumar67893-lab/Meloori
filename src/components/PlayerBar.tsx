@@ -133,7 +133,7 @@ export const PlayerBar = memo(function PlayerBar({
   return (
     <footer
       aria-label="Music player controls"
-      className="bg-[#111116] border-t border-white/[0.09] px-3 py-2.5 md:py-0 md:h-[84px] md:px-6 flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 shrink-0 z-40 relative"
+      className="mx-2 mb-1.5 rounded-xl bg-[#18151D] border border-white/[0.1] px-2.5 pt-2 pb-2.5 shadow-xl md:mx-0 md:mb-0 md:rounded-none md:bg-[#111116] md:border-x-0 md:border-b-0 md:border-t md:border-white/[0.09] md:shadow-none md:h-[84px] md:px-6 md:py-0 flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 shrink-0 z-40 relative"
     >
       {/* Inline playback error banner when a video blocks third-party embedding */}
       {playbackError && (
@@ -343,37 +343,15 @@ export const PlayerBar = memo(function PlayerBar({
         </div>
       </div>
 
-      {/* Mobile full-width scrubber row */}
-      <div className="flex md:hidden w-full items-center gap-2.5">
-        <span className="font-mono text-[11px] tabular-nums text-zinc-400 shrink-0">
-          {formatTime(currentTime)}
-        </span>
-
-        <div className="relative flex-1 h-4 flex items-center">
-          <div className="w-full h-1 rounded-full bg-white/[0.12] overflow-hidden" aria-hidden="true">
-            <div
-              className="h-full bg-[#FF2D55] transition-[width] duration-150"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={effectiveDuration || 100}
-            step={1}
-            value={Math.min(currentTime, effectiveDuration || 100)}
-            disabled={!track || effectiveDuration === 0}
-            onChange={(e) => onSeek(Number(e.target.value))}
-            aria-label="Seek track position"
-            aria-valuetext={seekValueText}
-            className="studio-range absolute inset-0 w-full h-full opacity-0 hover:opacity-100 focus:opacity-100"
+      {/* Mobile slim progress line along bottom edge of floating mini-player */}
+      {track && (
+        <div className="md:hidden absolute inset-x-0 bottom-0 h-[2.5px] bg-white/[0.12] rounded-b-xl overflow-hidden" aria-hidden="true">
+          <div
+            className="h-full bg-[#FF2D55] transition-[width] duration-150"
+            style={{ width: `${progressPct}%` }}
           />
         </div>
-
-        <span className="font-mono text-[11px] tabular-nums text-zinc-400 shrink-0">
-          {formattedTotal}
-        </span>
-      </div>
+      )}
 
       {/* Right: Sleep Timer, Lyrics, Video, Queue, Volume (desktop; Sleep timer also inside Now Playing on mobile) */}
       <div className="hidden md:flex items-center justify-end gap-1.5 md:gap-2 md:w-1/3 md:max-w-[340px]">

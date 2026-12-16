@@ -153,9 +153,7 @@ export function AuthView({
       ? 'your Music Library'
       : redirectTo?.view === 'account'
         ? 'your Account Settings'
-        : redirectTo?.view === 'studio'
-          ? 'AI Music Studio'
-          : null;
+        : null;
 
   const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

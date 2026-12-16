@@ -10,12 +10,12 @@ import {
   LogOut,
   Plus,
   Radio,
-  Sparkles,
   TrendingUp,
   X,
 } from 'lucide-react';
 import type { AuthUser } from '../lib/firebase';
 import type { UserPlaylist, ViewRoute } from '../types/music';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   route: ViewRoute;
@@ -23,7 +23,6 @@ interface SidebarProps {
   userPlaylists: UserPlaylist[];
   likedCount: number;
   recentCount: number;
-  aiCreditsRemaining?: number | null;
   authUser: AuthUser | null;
   authReady: boolean;
   authBusy: boolean;
@@ -41,7 +40,6 @@ export const Sidebar = memo(function Sidebar({
   userPlaylists,
   likedCount,
   recentCount,
-  aiCreditsRemaining = null,
   authUser,
   authReady,
   authBusy,
@@ -67,7 +65,6 @@ export const Sidebar = memo(function Sidebar({
     { id: 'songs', href: '/songs', label: 'Songs', icon: TrendingUp },
     { id: 'artists', href: '/artists', label: 'Artists', icon: Radio },
     { id: 'library', href: '/library', label: 'Library', icon: Library },
-    { id: 'studio', href: '/studio', label: 'AI Studio', icon: Sparkles },
   ];
 
   const handleNav = (nextRoute: ViewRoute) => {
@@ -151,11 +148,6 @@ export const Sidebar = memo(function Sidebar({
                 aria-hidden="true"
               />
               <span className="truncate flex-1">{item.label}</span>
-              {item.id === 'studio' && authUser?.emailVerified && typeof aiCreditsRemaining === 'number' && (
-                <span className="font-mono text-[11px] tabular-nums text-[#FF4D6D] shrink-0">
-                  {aiCreditsRemaining}/15
-                </span>
-              )}
             </a>
           );
         })}
@@ -256,8 +248,9 @@ export const Sidebar = memo(function Sidebar({
         </section>
       </div>
 
-      {/* Account Sign In / Profile */}
-      <div className="p-3 border-t border-white/[0.06] shrink-0">
+      {/* Account Sign In / Profile & App Install */}
+      <div className="p-3 border-t border-white/[0.06] shrink-0 space-y-2">
+        <PWAInstallButton variant="sidebar" />
         {!authReady ? (
           <div className="h-11 rounded-lg bg-[#141418] border border-white/[0.06] animate-pulse" />
         ) : authUser ? (

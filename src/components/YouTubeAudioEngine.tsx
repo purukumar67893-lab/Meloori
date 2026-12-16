@@ -839,6 +839,7 @@ export const YouTubeAudioEngine = memo(
                 : desiredRef.current.track?.durationSeconds || 0;
             lastAudioTimeRef.current = audio.currentTime || 0;
             callbacksRef.current.onPlaybackStateChange(true, false);
+            updateMediaSessionMetadata(desiredRef.current.track);
             updateMediaSessionPlaybackState('playing');
             syncMediaPosition(audio.currentTime || 0, dur, audio.playbackRate || 1);
           }}
