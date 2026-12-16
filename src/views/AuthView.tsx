@@ -33,6 +33,7 @@ interface AuthViewProps {
   redirectTo?: ViewRoute;
   authUser: AuthUser | null;
   authBusy: boolean;
+  externalError?: string | null;
   onGoogleSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
   onAuthResolved: (user: AuthUser) => Promise<void>;
@@ -47,6 +48,7 @@ export function AuthView({
   redirectTo,
   authUser,
   authBusy,
+  externalError,
   onGoogleSignIn,
   onSignOut,
   onAuthResolved,
@@ -207,12 +209,14 @@ export function AuthView({
 
     setSubmitting(true);
     try {
-      await signUpWithEmail(cleanName, cleanEmail, password);
+      const { verificationSent } = await signUpWithEmail(cleanName, cleanEmail, password);
       setPassword('');
       setConfirmPassword('');
       setMode('verify');
       setSuccess(
-        `Account created! We sent a verification link to ${cleanEmail}. Check your inbox (and spam folder) to verify your account.`
+        verificationSent
+          ? `Account created! We sent a verification link to ${cleanEmail}. Check your inbox (and spam folder) to verify your account.`
+          : `Account created for ${cleanEmail}, but the verification email could not be sent right now. Use "Resend verification email" below in a moment.`
       );
     } catch (err) {
       const msg = formatFirebaseAuthError(err);
@@ -341,13 +345,13 @@ export function AuthView({
           </div>
 
           {/* Alerts */}
-          {error && (
+          {(error || externalError) && (
             <div
               role="alert"
               className="rounded-xl bg-red-500/10 border border-red-500/30 p-3.5 flex items-start gap-2.5 text-xs text-red-100"
             >
               <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{error}</span>
+              <span>{error || externalError}</span>
             </div>
           )}
 

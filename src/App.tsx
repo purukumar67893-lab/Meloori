@@ -15,6 +15,7 @@ import {
   createPlaylistInFirestore,
   deletePlaylistInFirestore,
   formatFirebaseAuthError,
+  completeRedirectSignIn,
   loadUserLibrary,
   recordRecentTrackToFirestore,
   removeLikedTrackFromFirestore,
@@ -447,6 +448,13 @@ export default function App() {
     return () => unsubAuth();
   }, [hydrateVerifiedAccount]);
 
+  useEffect(() => {
+    completeRedirectSignIn().catch((err) => {
+      const formatted = formatFirebaseAuthError(err);
+      if (formatted) setAuthError(formatted);
+    });
+  }, []);
+
   const openAuth = useCallback(
     (mode: AuthMode = 'signin', redirectTo?: ViewRoute) => {
       setAuthError(null);
@@ -490,6 +498,7 @@ export default function App() {
     setAuthError(null);
     try {
       const user = await signInWithGoogle();
+      if (!user) return;
       if (user.emailVerified) {
         await handleAuthResolved(user);
       } else {
@@ -1505,6 +1514,7 @@ export default function App() {
                         redirectTo={route.redirectTo}
                         authUser={authUser}
                         authBusy={authBusy}
+                        externalError={authError}
                         onGoogleSignIn={handleGoogleSignIn}
                         onSignOut={handleSignOut}
                         onAuthResolved={handleAuthResolved}
