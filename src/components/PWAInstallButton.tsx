@@ -3,7 +3,7 @@ import { Download, Share, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
-  variant?: 'topbar' | 'sidebar';
+  variant?: 'topbar' | 'sidebar' | 'account';
 }
 
 export function PWAInstallButton({ variant = 'topbar' }: PWAInstallButtonProps) {
@@ -27,6 +27,19 @@ export function PWAInstallButton({ variant = 'topbar' }: PWAInstallButtonProps) 
             <span className="truncate">Install Phone App</span>
           </span>
           <Download className="w-3.5 h-3.5 text-[#FF4D6D] shrink-0" aria-hidden="true" />
+        </button>
+      );
+    }
+
+    if (variant === 'account') {
+      return (
+        <button
+          type="button"
+          onClick={() => void install()}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+        >
+          <Smartphone className="w-4 h-4 text-[#1ED760] shrink-0" aria-hidden="true" />
+          <span>Install Android / Desktop App</span>
         </button>
       );
     }
@@ -58,6 +71,15 @@ export function PWAInstallButton({ variant = 'topbar' }: PWAInstallButtonProps) 
               <span className="truncate">Add to Home Screen</span>
             </span>
             <Share className="w-3.5 h-3.5 text-[#FF4D6D] shrink-0" aria-hidden="true" />
+          </button>
+        ) : variant === 'account' ? (
+          <button
+            type="button"
+            onClick={() => setShowIOSGuide(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/[0.12] text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+          >
+            <Share className="w-4 h-4 text-[#1ED760] shrink-0" aria-hidden="true" />
+            <span>Add to Home Screen</span>
           </button>
         ) : (
           <button

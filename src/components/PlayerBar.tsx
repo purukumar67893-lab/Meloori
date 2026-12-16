@@ -1,17 +1,20 @@
 import {
+  CheckCircle2,
   ChevronUp,
   FileText,
-  Heart,
   ListMusic,
   MonitorPlay,
+  MonitorSpeaker,
   Moon,
   Pause,
   Play,
+  PlusCircle,
   Repeat,
   Repeat1,
   Shuffle,
   SkipBack,
   SkipForward,
+  Smartphone,
   Volume2,
   VolumeX,
   X,
@@ -100,19 +103,26 @@ export const PlayerBar = memo(function PlayerBar({
 }: PlayerBarProps) {
   const { currentTime, duration } = usePlaybackClock();
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
   const [customMinutes, setCustomMinutes] = useState('');
   const sleepMenuRef = useRef<HTMLDivElement>(null);
+  const deviceMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!sleepMenuOpen) return;
+    if (!sleepMenuOpen && !deviceMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
-      if (sleepMenuRef.current && !sleepMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (sleepMenuRef.current && !sleepMenuRef.current.contains(target)) {
         setSleepMenuOpen(false);
+      }
+      if (deviceMenuRef.current && !deviceMenuRef.current.contains(target)) {
+        setDeviceMenuOpen(false);
       }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSleepMenuOpen(false);
+        setDeviceMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -121,7 +131,7 @@ export const PlayerBar = memo(function PlayerBar({
       document.removeEventListener('mousedown', handleOutside);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [sleepMenuOpen]);
+  }, [sleepMenuOpen, deviceMenuOpen]);
 
   const sleepActive = sleepRemainingSec !== null || sleepEndOfTrack;
 
@@ -133,9 +143,9 @@ export const PlayerBar = memo(function PlayerBar({
   return (
     <footer
       aria-label="Music player controls"
-      className="mx-2 mb-1.5 rounded-xl bg-[#18151D] border border-white/[0.1] px-2.5 pt-2 pb-2.5 shadow-xl md:mx-0 md:mb-0 md:rounded-none md:bg-[#111116] md:border-x-0 md:border-b-0 md:border-t md:border-white/[0.09] md:shadow-none md:h-[84px] md:px-6 md:py-0 flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 shrink-0 z-40 relative"
+      className="mx-2 mb-1 rounded-xl bg-[#421A20] border border-white/[0.1] px-2.5 py-2 shadow-xl md:mx-0 md:mb-0 md:rounded-none md:bg-[#111116] md:border-x-0 md:border-b-0 md:border-t md:border-white/[0.09] md:shadow-none md:h-[84px] md:px-6 md:py-0 flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4 shrink-0 z-40 relative"
     >
-      {/* Inline playback error banner when a video blocks third-party embedding */}
+      {/* Inline playback error banner */}
       {playbackError && (
         <div
           role="status"
@@ -146,24 +156,85 @@ export const PlayerBar = memo(function PlayerBar({
           <button
             type="button"
             onClick={onNext}
-            className="text-[#FF4D6D] font-semibold hover:underline"
+            className="text-[#1ED760] font-semibold hover:underline cursor-pointer"
           >
             Skip Track
           </button>
         </div>
       )}
 
-      {/* Main Row: Track Info + Transport (on mobile transport stays compact on right; on desktop centered) */}
-      <div className="flex items-center justify-between gap-2.5 md:contents">
-        {/* Left: Track Info with Clickable Artwork */}
-        <div className="flex items-center gap-2.5 md:gap-3 min-w-0 flex-1 md:flex-initial md:w-1/3 md:max-w-[320px]">
+      {/* Connect to Device Dialog Popover (Accessible on Mobile & Desktop) */}
+      {deviceMenuOpen && (
+        <div
+          ref={deviceMenuRef}
+          role="dialog"
+          aria-label="Connect to a device"
+          className="absolute bottom-full right-2 md:right-6 mb-3 w-72 rounded-2xl bg-[#18181D] border border-white/[0.12] shadow-2xl p-4 z-50 space-y-3"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-semibold text-white">Connect to a device</span>
+            <button
+              type="button"
+              onClick={() => setDeviceMenuOpen(false)}
+              aria-label="Close device menu"
+              className="p-1 text-zinc-400 hover:text-white rounded cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="rounded-xl bg-[#1ED760]/12 border border-[#1ED760]/35 px-3.5 py-3 flex items-center gap-3">
+            <MonitorSpeaker className="w-5 h-5 text-[#1ED760] shrink-0" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-[#1ED760]">Current Device</div>
+              <div className="text-xs text-zinc-200 truncate">
+                {showVideo ? 'Video Embed Output' : 'HTML5 Background Audio · Active'}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1.5 pt-1">
+            <button
+              type="button"
+              disabled={!track}
+              onClick={() => {
+                onToggleVideo();
+                setDeviceMenuOpen(false);
+              }}
+              className="w-full px-3 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-left text-xs font-medium text-zinc-200 flex items-center justify-between disabled:opacity-40 transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-2.5">
+                <MonitorPlay className="w-4 h-4 text-zinc-300" aria-hidden="true" />
+                <span>{showVideo ? 'Switch to Audio-Only Mode' : 'Switch to Music Video Mode'}</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDeviceMenuOpen(false);
+                onNavigate({ view: 'android-home' });
+              }}
+              className="w-full px-3 py-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-left text-xs font-medium text-zinc-200 flex items-center gap-2.5 transition-colors cursor-pointer"
+            >
+              <Smartphone className="w-4 h-4 text-[#1ED760]" aria-hidden="true" />
+              <span>Preview on Android Home Screen</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Row: Track Info + Compact Mobile Actions / Full Desktop Stack */}
+      <div className="flex items-center justify-between gap-2 md:contents">
+        {/* Left: Track Info with Clickable Artwork + Title to Open Full Player */}
+        <div className="flex items-center gap-2.5 md:gap-3 min-w-0 flex-1 md:flex-initial md:w-1/3 md:max-w-[340px]">
           {track ? (
             <>
               <button
                 type="button"
                 onClick={onOpenNowPlaying}
                 aria-label={`Open full player for ${track.title}`}
-                className="group relative w-11 h-11 md:w-12 md:h-12 shrink-0 rounded-md overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF4D6D] cursor-pointer"
+                className="group relative w-10 h-10 md:w-12 md:h-12 shrink-0 rounded-md overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1ED760] cursor-pointer"
               >
                 <Artwork
                   src={track.thumbnail}
@@ -176,7 +247,7 @@ export const PlayerBar = memo(function PlayerBar({
                 />
                 <div
                   aria-hidden="true"
-                  className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center"
+                  className="hidden md:flex absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity items-center justify-center"
                 >
                   <ChevronUp className="w-4 h-4 text-white" />
                 </div>
@@ -186,11 +257,11 @@ export const PlayerBar = memo(function PlayerBar({
                 <button
                   type="button"
                   onClick={onOpenNowPlaying}
-                  className="text-left text-sm font-semibold text-white truncate block w-full hover:underline cursor-pointer"
+                  className="text-left text-[13px] md:text-sm font-semibold text-white truncate block w-full hover:underline cursor-pointer"
                 >
                   {track.title}
                 </button>
-                <div className="text-xs text-zinc-400 truncate flex items-center gap-1 mt-0.5">
+                <div className="text-[11px] md:text-xs text-zinc-300/90 md:text-zinc-400 truncate flex items-center gap-1">
                   {track.artists.map((a, idx) => (
                     <span key={`${a.name}-${idx}`} className="inline-flex items-center">
                       {idx > 0 && <span className="mr-1">,</span>}
@@ -210,33 +281,93 @@ export const PlayerBar = memo(function PlayerBar({
                 </div>
               </div>
 
+              {/* Desktop Green Like/Check Button */}
               <button
                 type="button"
                 onClick={() => onToggleLike(track)}
                 aria-pressed={isLiked}
                 aria-label={isLiked ? `Remove ${track.title} from Liked Songs` : `Add ${track.title} to Liked Songs`}
-                className={`p-1.5 md:p-2 rounded-md transition-colors shrink-0 cursor-pointer ${
-                  isLiked ? 'text-[#FF4D6D]' : 'text-zinc-400 hover:text-white'
+                className={`hidden md:inline-flex p-2 rounded-md transition-colors shrink-0 cursor-pointer ${
+                  isLiked ? 'text-[#1ED760]' : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                <Heart className={`w-4 h-4 ${isLiked ? 'fill-[#FF4D6D]' : ''}`} aria-hidden="true" />
+                {isLiked ? (
+                  <CheckCircle2 className="w-5 h-5 fill-[#1ED760] text-black" aria-hidden="true" />
+                ) : (
+                  <PlusCircle className="w-5 h-5" aria-hidden="true" />
+                )}
               </button>
             </>
           ) : (
-            <div className="text-xs text-zinc-400">Select any song to start streaming</div>
+            <div className="text-xs text-zinc-300/90 md:text-zinc-400 py-1.5">
+              Tap any track to play on Meloori
+            </div>
           )}
         </div>
 
-        {/* Center Transport (buttons inline on mobile, full center stack on desktop) */}
-        <div className="flex items-center md:flex-1 md:max-w-xl md:flex-col md:justify-center md:gap-1.5 shrink-0">
-          <div className="flex items-center gap-1.5 sm:gap-3 md:gap-5">
+        {/* Mobile Right Controls: Connect Device, Green Liked/Check, Play/Pause */}
+        <div className="flex md:hidden items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setDeviceMenuOpen((v) => !v)}
+            aria-label="Connect to a device"
+            aria-expanded={deviceMenuOpen}
+            className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+              deviceMenuOpen ? 'text-[#1ED760]' : 'text-zinc-200 hover:text-white'
+            }`}
+          >
+            <MonitorSpeaker className="w-5 h-5" aria-hidden="true" />
+          </button>
+
+          {track && (
+            <button
+              type="button"
+              onClick={() => onToggleLike(track)}
+              aria-pressed={isLiked}
+              aria-label={isLiked ? `Remove ${track.title} from Liked Songs` : `Add ${track.title} to Liked Songs`}
+              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                isLiked ? 'text-[#1ED760]' : 'text-zinc-200 hover:text-white'
+              }`}
+            >
+              {isLiked ? (
+                <CheckCircle2 className="w-5 h-5 fill-[#1ED760] text-black" aria-hidden="true" />
+              ) : (
+                <PlusCircle className="w-5 h-5" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            disabled={!track}
+            aria-busy={isBuffering}
+            aria-label={isPlaying ? 'Pause' : 'Play'}
+            className="min-w-[40px] min-h-[40px] text-white hover:scale-105 active:scale-95 disabled:opacity-40 transition-transform flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            {isBuffering ? (
+              <span
+                aria-hidden="true"
+                className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin"
+              />
+            ) : isPlaying ? (
+              <Pause className="w-6 h-6 fill-white" aria-hidden="true" />
+            ) : (
+              <Play className="w-6 h-6 fill-white ml-0.5" aria-hidden="true" />
+            )}
+          </button>
+        </div>
+
+        {/* Desktop Center Transport */}
+        <div className="hidden md:flex md:flex-1 md:max-w-xl md:flex-col md:justify-center md:gap-1.5 shrink-0">
+          <div className="flex items-center gap-5">
             <button
               type="button"
               onClick={onToggleShuffle}
               aria-pressed={shuffle}
               aria-label="Toggle shuffle"
-              className={`p-1.5 rounded-md transition-colors hidden sm:inline-flex cursor-pointer ${
-                shuffle ? 'text-[#FF4D6D]' : 'text-zinc-400 hover:text-white'
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                shuffle ? 'text-[#1ED760]' : 'text-zinc-400 hover:text-white'
               }`}
             >
               <Shuffle className="w-4 h-4" aria-hidden="true" />
@@ -249,7 +380,7 @@ export const PlayerBar = memo(function PlayerBar({
               aria-label="Previous track"
               className="p-1.5 text-zinc-300 hover:text-white disabled:opacity-35 transition-colors cursor-pointer"
             >
-              <SkipBack className="w-4 h-4 md:w-5 md:h-5 fill-current" aria-hidden="true" />
+              <SkipBack className="w-5 h-5 fill-current" aria-hidden="true" />
             </button>
 
             <button
@@ -279,15 +410,15 @@ export const PlayerBar = memo(function PlayerBar({
               aria-label="Next track"
               className="p-1.5 text-zinc-300 hover:text-white disabled:opacity-35 transition-colors cursor-pointer"
             >
-              <SkipForward className="w-4 h-4 md:w-5 md:h-5 fill-current" aria-hidden="true" />
+              <SkipForward className="w-5 h-5 fill-current" aria-hidden="true" />
             </button>
 
             <button
               type="button"
               onClick={onCycleRepeat}
               aria-label={`Repeat mode: ${repeat}`}
-              className={`p-1.5 rounded-md transition-colors hidden sm:inline-flex cursor-pointer ${
-                repeat !== 'off' ? 'text-[#FF4D6D]' : 'text-zinc-400 hover:text-white'
+              className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                repeat !== 'off' ? 'text-[#1ED760]' : 'text-zinc-400 hover:text-white'
               }`}
             >
               {repeat === 'one' ? (
@@ -296,29 +427,18 @@ export const PlayerBar = memo(function PlayerBar({
                 <Repeat className="w-4 h-4" aria-hidden="true" />
               )}
             </button>
-
-            {track && (
-              <button
-                type="button"
-                onClick={onOpenNowPlaying}
-                aria-label="Open full player"
-                className="p-1.5 text-zinc-400 hover:text-white md:hidden cursor-pointer"
-              >
-                <ChevronUp className="w-4 h-4" aria-hidden="true" />
-              </button>
-            )}
           </div>
 
           {/* Desktop inline scrubber */}
-          <div className="hidden md:flex w-full items-center gap-2.5">
+          <div className="flex w-full items-center gap-2.5">
             <span className="font-mono text-[11px] tabular-nums text-zinc-400 w-10 text-right shrink-0">
               {formatTime(currentTime)}
             </span>
 
             <div className="relative flex-1 h-4 flex items-center">
-              <div className="w-full h-1 rounded-full bg-white/[0.12] overflow-hidden" aria-hidden="true">
+              <div className="w-full h-1 rounded-full bg-white/[0.15] overflow-hidden" aria-hidden="true">
                 <div
-                  className="h-full bg-[#FF2D55] transition-[width] duration-150"
+                  className="h-full bg-[#1ED760] transition-[width] duration-150"
                   style={{ width: `${progressPct}%` }}
                 />
               </div>
@@ -345,16 +465,19 @@ export const PlayerBar = memo(function PlayerBar({
 
       {/* Mobile slim progress line along bottom edge of floating mini-player */}
       {track && (
-        <div className="md:hidden absolute inset-x-0 bottom-0 h-[2.5px] bg-white/[0.12] rounded-b-xl overflow-hidden" aria-hidden="true">
+        <div
+          className="md:hidden absolute inset-x-2 bottom-0 h-[2.5px] bg-white/20 rounded-full overflow-hidden"
+          aria-hidden="true"
+        >
           <div
-            className="h-full bg-[#FF2D55] transition-[width] duration-150"
+            className="h-full bg-white transition-[width] duration-150"
             style={{ width: `${progressPct}%` }}
           />
         </div>
       )}
 
-      {/* Right: Sleep Timer, Lyrics, Video, Queue, Volume (desktop; Sleep timer also inside Now Playing on mobile) */}
-      <div className="hidden md:flex items-center justify-end gap-1.5 md:gap-2 md:w-1/3 md:max-w-[340px]">
+      {/* Desktop Right Controls */}
+      <div className="hidden md:flex items-center justify-end gap-1.5 md:w-1/3 md:max-w-[360px]">
         {/* Sleep Timer Popover Trigger */}
         <div ref={sleepMenuRef} className="relative">
           <button
@@ -364,9 +487,9 @@ export const PlayerBar = memo(function PlayerBar({
             aria-label="Sleep timer"
             aria-expanded={sleepMenuOpen}
             aria-haspopup="dialog"
-            className={`h-8 px-2 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap ${
+            className={`h-8 px-2 rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               sleepActive || sleepMenuOpen
-                ? 'text-[#FF4D6D] bg-white/[0.08]'
+                ? 'text-[#1ED760] bg-white/[0.08]'
                 : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
             }`}
           >
@@ -396,7 +519,7 @@ export const PlayerBar = memo(function PlayerBar({
                       onCancelSleepTimer();
                       setSleepMenuOpen(false);
                     }}
-                    className="text-xs font-medium text-[#FF4D6D] hover:underline"
+                    className="text-xs font-medium text-[#1ED760] hover:underline cursor-pointer"
                   >
                     Turn off
                   </button>
@@ -405,7 +528,7 @@ export const PlayerBar = memo(function PlayerBar({
                     type="button"
                     onClick={() => setSleepMenuOpen(false)}
                     aria-label="Close sleep timer menu"
-                    className="p-0.5 text-zinc-400 hover:text-white rounded"
+                    className="p-0.5 text-zinc-400 hover:text-white rounded cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -430,7 +553,7 @@ export const PlayerBar = memo(function PlayerBar({
                       onSetSleepTimer(mins);
                       setSleepMenuOpen(false);
                     }}
-                    className="px-3 py-2 rounded-lg bg-[#1E1E26] hover:bg-white/[0.12] text-xs font-medium text-zinc-200 transition-colors text-left font-mono tabular-nums"
+                    className="px-3 py-2 rounded-lg bg-[#1E1E26] hover:bg-white/[0.12] text-xs font-medium text-zinc-200 transition-colors text-left font-mono tabular-nums cursor-pointer"
                   >
                     {mins} min
                   </button>
@@ -444,9 +567,9 @@ export const PlayerBar = memo(function PlayerBar({
                   onToggleSleepEndOfTrack();
                   setSleepMenuOpen(false);
                 }}
-                className={`w-full px-3 py-2 rounded-lg text-xs font-medium text-left transition-colors disabled:opacity-40 ${
+                className={`w-full px-3 py-2 rounded-lg text-xs font-medium text-left transition-colors disabled:opacity-40 cursor-pointer ${
                   sleepEndOfTrack
-                    ? 'bg-[#D81B43]/20 text-[#FF6B84] border border-[#FF4D6D]/50'
+                    ? 'bg-[#1ED760]/15 text-[#1ED760] border border-[#1ED760]/40'
                     : 'bg-[#1E1E26] hover:bg-white/[0.12] text-zinc-200'
                 }`}
               >
@@ -477,11 +600,11 @@ export const PlayerBar = memo(function PlayerBar({
                   onChange={(e) => setCustomMinutes(e.target.value)}
                   placeholder="Custom min"
                   aria-label="Custom sleep timer minutes"
-                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#0E0E12] border border-white/[0.1] text-xs text-white placeholder:text-zinc-400 focus:outline-none focus:border-[#FF4D6D] font-mono tabular-nums"
+                  className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#0E0E12] border border-white/[0.1] text-xs text-white placeholder:text-zinc-400 focus:outline-none focus:border-[#1ED760] font-mono tabular-nums"
                 />
                 <button
                   type="submit"
-                  className="h-8 px-3 rounded-lg bg-[#D81B43] hover:bg-[#BE123C] text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                  className="h-8 px-3 rounded-lg bg-[#1ED760] hover:bg-[#1FDF64] text-black text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
                 >
                   Set
                 </button>
@@ -492,13 +615,26 @@ export const PlayerBar = memo(function PlayerBar({
 
         <button
           type="button"
+          onClick={() => setDeviceMenuOpen((v) => !v)}
+          title="Connect to a device"
+          aria-label="Connect to a device"
+          aria-expanded={deviceMenuOpen}
+          className={`p-2 rounded-lg transition-colors cursor-pointer ${
+            deviceMenuOpen ? 'text-[#1ED760] bg-white/[0.08]' : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+          }`}
+        >
+          <MonitorSpeaker className="w-4 h-4" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
           onClick={() => onOpenPanelTab('lyrics')}
           title="Lyrics"
           aria-label="Toggle lyrics"
           aria-pressed={queueOpen && activePanelTab === 'lyrics'}
-          className={`hidden md:inline-flex p-2 rounded-lg transition-colors ${
+          className={`p-2 rounded-lg transition-colors cursor-pointer ${
             queueOpen && activePanelTab === 'lyrics'
-              ? 'text-[#FF4D6D] bg-white/[0.08]'
+              ? 'text-[#1ED760] bg-white/[0.08]'
               : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
           }`}
         >
@@ -512,9 +648,9 @@ export const PlayerBar = memo(function PlayerBar({
           aria-label="Toggle music video"
           aria-pressed={showVideo}
           disabled={!track}
-          className={`hidden md:inline-flex p-2 rounded-lg transition-colors disabled:opacity-40 ${
+          className={`p-2 rounded-lg transition-colors disabled:opacity-40 cursor-pointer ${
             showVideo
-              ? 'text-[#FF4D6D] bg-white/[0.08]'
+              ? 'text-[#1ED760] bg-white/[0.08]'
               : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
           }`}
         >
@@ -527,22 +663,22 @@ export const PlayerBar = memo(function PlayerBar({
           title="Up Next Queue"
           aria-label="Toggle queue"
           aria-pressed={queueOpen && activePanelTab === 'queue'}
-          className={`hidden md:inline-flex p-2 rounded-lg transition-colors ${
+          className={`p-2 rounded-lg transition-colors cursor-pointer ${
             queueOpen && activePanelTab === 'queue'
-              ? 'text-[#FF4D6D] bg-white/[0.08]'
+              ? 'text-[#1ED760] bg-white/[0.08]'
               : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
           }`}
         >
           <ListMusic className="w-4 h-4" aria-hidden="true" />
         </button>
 
-        <div className="hidden md:flex items-center gap-2 ml-1 pl-2 border-l border-white/[0.08]">
+        <div className="flex items-center gap-2 ml-1 pl-2 border-l border-white/[0.08]">
           <button
             type="button"
             onClick={onToggleMute}
             aria-pressed={muted}
             aria-label={muted ? 'Unmute' : 'Mute'}
-            className="p-1.5 text-zinc-400 hover:text-white transition-colors"
+            className="p-1.5 text-zinc-400 hover:text-white transition-colors cursor-pointer"
           >
             {muted || volume === 0 ? (
               <VolumeX className="w-4 h-4" aria-hidden="true" />

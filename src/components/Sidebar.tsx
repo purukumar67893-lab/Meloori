@@ -1,6 +1,7 @@
 import { memo, useEffect } from 'react';
 import {
   Compass,
+  Crown,
   Heart,
   History,
   Home,
@@ -10,6 +11,7 @@ import {
   LogOut,
   Plus,
   Radio,
+  Smartphone,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -64,7 +66,9 @@ export const Sidebar = memo(function Sidebar({
     { id: 'explore', href: '/explore', label: 'Explore', icon: Compass },
     { id: 'songs', href: '/songs', label: 'Songs', icon: TrendingUp },
     { id: 'artists', href: '/artists', label: 'Artists', icon: Radio },
-    { id: 'library', href: '/library', label: 'Library', icon: Library },
+    { id: 'library', href: '/library', label: 'Your Library', icon: Library },
+    { id: 'premium', href: '/premium', label: 'Premium', icon: Crown },
+    { id: 'android-home', href: '/android-home', label: 'Android Home', icon: Smartphone },
   ];
 
   const handleNav = (nextRoute: ViewRoute) => {

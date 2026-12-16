@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Loader2, Play } from 'lucide-react';
+import { Loader2, Play, Search } from 'lucide-react';
 import { ytMusicApi } from '../lib/api';
 import type {
   MediaCardItem,
@@ -17,6 +17,7 @@ interface SearchViewProps {
   query: string;
   filter: SearchFilterType;
   onFilterChange: (filter: SearchFilterType) => void;
+  onSearchSubmit: (query: string) => void;
   currentTrack: TrackItem | null;
   isPlaying: boolean;
   likedIds: Set<string>;
@@ -28,6 +29,17 @@ interface SearchViewProps {
   onCreatePlaylistWithTrack: (track: TrackItem) => void;
   onNavigate: (route: ViewRoute) => void;
 }
+
+const BROWSE_CATEGORIES: Array<{ label: string; query: string; bg: string }> = [
+  { label: 'Trending Hits', query: 'top pop hits', bg: 'bg-[#156548]' },
+  { label: 'Bollywood & Desi', query: 'hindi bollywood hits', bg: 'bg-[#8A2BE2]/75' },
+  { label: 'Hip-Hop & Rap', query: 'hip hop trap hits', bg: 'bg-[#B45309]' },
+  { label: 'Phonk & Drift', query: 'phonk drift', bg: 'bg-[#9F1239]' },
+  { label: 'Lo-Fi & Chill', query: 'lofi chill beats', bg: 'bg-[#1E40AF]' },
+  { label: 'Electronic & Dance', query: 'electronic dance music', bg: 'bg-[#0F766E]' },
+  { label: 'Workout & Gym', query: 'workout motivation', bg: 'bg-[#B91C1C]' },
+  { label: 'R&B & Soul', query: 'r&b soul hits', bg: 'bg-[#4C1D95]' },
+];
 
 const FILTERS: Array<{ id: SearchFilterType; label: string }> = [
   { id: 'all', label: 'All' },
@@ -46,6 +58,7 @@ export function SearchView({
   query,
   filter,
   onFilterChange,
+  onSearchSubmit,
   currentTrack,
   isPlaying,
   likedIds,
@@ -57,6 +70,7 @@ export function SearchView({
   onCreatePlaylistWithTrack,
   onNavigate,
 }: SearchViewProps) {
+  const [localInput, setLocalInput] = useState(query);
   const [data, setData] = useState<SearchResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -64,7 +78,15 @@ export function SearchView({
   const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
-    if (!query.trim()) return;
+    setLocalInput(query);
+  }, [query]);
+
+  useEffect(() => {
+    if (!query.trim()) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -137,6 +159,55 @@ export function SearchView({
     }
   };
 
+  if (!query.trim()) {
+    return (
+      <div className="space-y-6 pb-8">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-white">Search</h1>
+          <p className="text-xs sm:text-sm text-zinc-400 mt-1">
+            Find songs, artists, albums, and playlists on Meloori.
+          </p>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (localInput.trim()) onSearchSubmit(localInput.trim());
+          }}
+          className="relative"
+        >
+          <Search className="w-4 h-4 text-zinc-900 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+          <input
+            type="text"
+            value={localInput}
+            onChange={(e) => setLocalInput(e.target.value)}
+            placeholder="What do you want to listen to?"
+            aria-label="What do you want to listen to?"
+            className="w-full h-12 pl-10 pr-4 rounded-xl bg-white text-black font-medium text-sm placeholder:text-zinc-600 focus:outline-none focus:ring-2 focus:ring-[#1ED760]"
+          />
+        </form>
+
+        <section aria-labelledby="browse-categories-heading" className="space-y-3">
+          <h2 id="browse-categories-heading" className="font-display text-lg font-semibold text-white">
+            Browse all
+          </h2>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+            {BROWSE_CATEGORIES.map((cat) => (
+              <button
+                key={cat.label}
+                type="button"
+                onClick={() => onSearchSubmit(cat.query)}
+                className={`${cat.bg} rounded-xl p-4 h-24 text-left font-display font-bold text-white text-base hover:brightness-110 transition-all flex items-start justify-between cursor-pointer`}
+              >
+                <span>{cat.label}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-8 pb-8">
       {/* Header + Segmented Filter Tabs */}
@@ -159,7 +230,7 @@ export function SearchView({
               role="tab"
               aria-selected={filter === f.id}
               onClick={() => onFilterChange(f.id)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
                 filter === f.id
                   ? 'bg-white text-black'
                   : 'text-zinc-400 hover:text-white'

@@ -175,6 +175,8 @@ export type ViewRoute =
   | { view: 'playlists'; selectedMood?: MoodCategory }
   | { view: 'moods'; selectedMood?: MoodCategory }
   | { view: 'library'; tab?: 'liked' | 'playlists' | 'recent'; playlistId?: string }
+  | { view: 'premium' }
+  | { view: 'android-home' }
   | { view: 'account' }
   | { view: 'auth'; mode?: AuthMode; redirectTo?: ViewRoute; oobCode?: string }
   | { view: 'search'; query: string; filter: SearchFilterType }

@@ -87,6 +87,12 @@ const SearchView = lazy(() =>
 const SongView = lazy(() =>
   import('./views/SongView').then((m) => ({ default: m.SongView }))
 );
+const AndroidHomeView = lazy(() =>
+  import('./views/AndroidHomeView').then((m) => ({ default: m.AndroidHomeView }))
+);
+const PremiumView = lazy(() =>
+  import('./views/PremiumView').then((m) => ({ default: m.PremiumView }))
+);
 
 const AUTH_REDIRECT_STORAGE_KEY = 'meloori_auth_redirect_v1';
 
@@ -177,6 +183,13 @@ function routeFromLocation(pathname: string, search: string): ViewRoute {
       return { view: 'moods' };
     case '/library':
       return { view: 'library' };
+    case '/premium':
+      return { view: 'premium' };
+    case '/android-home':
+    case '/android':
+      return { view: 'android-home' };
+    case '/search':
+      return { view: 'search', query: '', filter: 'all' };
     case '/account':
     case '/profile':
       return { view: 'account' };
@@ -215,6 +228,12 @@ function pathnameFromRoute(next: ViewRoute): string | null {
       return next.selectedMood ? null : '/moods';
     case 'library':
       return !next.tab && !next.playlistId ? '/library' : null;
+    case 'premium':
+      return '/premium';
+    case 'android-home':
+      return '/android-home';
+    case 'search':
+      return !next.query ? '/search' : null;
     case 'account':
       return '/account';
     case 'auth':
@@ -1280,7 +1299,11 @@ export default function App() {
       case 'moods':
         return route.selectedMood ? route.selectedMood.title : 'Moods & Genres';
       case 'library':
-        return 'Library';
+        return 'Your Library';
+      case 'premium':
+        return 'Meloori Premium';
+      case 'android-home':
+        return 'Android Home Screen';
       case 'account':
         return 'Account';
       case 'auth':
@@ -1294,7 +1317,7 @@ export default function App() {
                 ? 'Verify Email'
                 : 'Sign In';
       case 'search':
-        return `Search: ${route.query}`;
+        return route.query ? `Search: ${route.query}` : 'Search';
       case 'song':
         return 'Song';
       case 'album':
@@ -1431,6 +1454,16 @@ export default function App() {
         robots: 'noindex, follow',
         schema: null,
       },
+      premium: {
+        title: 'Meloori Experience & Android Integration | Meloori',
+        description: 'Enjoy lock-screen playback, Media Session controls, and Android Home Screen integration on Meloori.',
+        schema: null,
+      },
+      'android-home': {
+        title: 'Android Home Screen Launcher | Meloori',
+        description: 'Interactive Android Home Screen experience with live floating music controls, search widget, and mood folders.',
+        schema: null,
+      },
       account: {
         title: 'Account & Profile Settings | Meloori',
         description: 'Manage your Meloori account profile, music preferences, and security settings.',
@@ -1499,6 +1532,7 @@ export default function App() {
             authBusy={authBusy}
             onOpenAuth={() => openAuth('signin')}
             onOpenAccount={openAccount}
+            onOpenAndroidHome={() => navigate({ view: 'android-home' })}
             onSignOut={handleSignOut}
           />
 
@@ -1507,7 +1541,7 @@ export default function App() {
               id="main-content"
               tabIndex={-1}
               ref={mainScrollRef}
-              className="flex-1 min-w-0 overflow-y-auto px-4 md:px-8 pt-6"
+              className="flex-1 min-w-0 overflow-y-auto px-4 md:px-8 pt-5 bg-black"
             >
               <div className="max-w-[1280px] mx-auto">
                 {authError && route.view !== 'auth' && (
@@ -1544,7 +1578,11 @@ export default function App() {
                     currentTrack={currentTrack}
                     isPlaying={isPlaying}
                     likedIds={likedIds}
+                    recentTracks={recentTracks}
                     userPlaylists={userPlaylists}
+                    authUser={authUser}
+                    onOpenAuth={() => openAuth('signin')}
+                    onOpenAccount={openAccount}
                     onPlayTrack={playTrack}
                     onToggleLike={toggleLike}
                     onAddToQueue={handleAddToQueue}
@@ -1628,6 +1666,7 @@ export default function App() {
                         query={route.query}
                         filter={route.filter}
                         onFilterChange={handleSearchFilterChange}
+                        onSearchSubmit={handleSearchSubmit}
                         currentTrack={currentTrack}
                         isPlaying={isPlaying}
                         likedIds={likedIds}
@@ -1637,6 +1676,26 @@ export default function App() {
                         onAddToQueue={handleAddToQueue}
                         onAddToPlaylist={handleAddToPlaylist}
                         onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
+                        onNavigate={navigate}
+                      />
+                    )}
+
+                    {route.view === 'premium' && <PremiumView onNavigate={navigate} />}
+
+                    {route.view === 'android-home' && (
+                      <AndroidHomeView
+                        currentTrack={currentTrack}
+                        isPlaying={isPlaying}
+                        likedCount={likedTracks.length}
+                        recentTracks={recentTracks}
+                        fallbackTracks={homeData?.sections.flatMap((s) => s.tracks || []) || []}
+                        onPlayTrack={playTrack}
+                        onTogglePlay={handleTogglePlay}
+                        onPrev={handlePrev}
+                        onNext={handleNext}
+                        onSearchSubmit={handleSearchSubmit}
+                        onOpenNowPlaying={handleOpenNowPlaying}
+                        onOpenLibrary={openLibrary}
                         onNavigate={navigate}
                       />
                     )}
@@ -1828,10 +1887,9 @@ export default function App() {
 
       <MobileBottomNav
         route={route}
-        authUser={authUser}
         onNavigate={navigate}
         onOpenLibrary={openLibrary}
-        onOpenAccount={openAccount}
+        onOpenCreatePlaylist={handleOpenCreatePlaylist}
       />
 
       {nowPlayingOpen && (

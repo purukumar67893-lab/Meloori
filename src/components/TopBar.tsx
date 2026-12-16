@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ListVideo, LogIn, LogOut, Menu, Search, User, X } from 'lucide-react';
+import { ChevronLeft, ListVideo, LogIn, LogOut, Menu, Search, Smartphone, User, X } from 'lucide-react';
 import type { AuthUser } from '../lib/firebase';
 import { ytMusicApi } from '../lib/api';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -20,6 +20,7 @@ interface TopBarProps {
   authBusy: boolean;
   onOpenAuth: () => void;
   onOpenAccount: () => void;
+  onOpenAndroidHome: () => void;
   onSignOut: () => void;
 }
 
@@ -39,6 +40,7 @@ export const TopBar = memo(function TopBar({
   authBusy,
   onOpenAuth,
   onOpenAccount,
+  onOpenAndroidHome,
   onSignOut,
 }: TopBarProps) {
   const [input, setInput] = useState(searchQuery);
@@ -219,8 +221,18 @@ export const TopBar = memo(function TopBar({
         )}
       </div>
 
-      {/* Zone 3: Install App + Up Next Queue + Direct Google Sign-In / Account Menu */}
+      {/* Zone 3: Android Launcher + Install App + Up Next Queue + Account Menu */}
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={onOpenAndroidHome}
+          aria-label="Open Android Home Screen"
+          title="Android Home Screen"
+          className="h-9 px-2.5 rounded-lg bg-[#141418] hover:bg-white/[0.06] border border-white/[0.09] text-zinc-200 flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Smartphone className="w-4 h-4 text-[#1ED760]" aria-hidden="true" />
+          <span className="hidden xl:inline">Android</span>
+        </button>
         <PWAInstallButton variant="topbar" />
         <button
           type="button"
