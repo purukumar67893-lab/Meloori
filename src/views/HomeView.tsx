@@ -13,9 +13,6 @@ import type {
 import { Artwork } from '../components/Artwork';
 import { MediaCard } from '../components/MediaCard';
 import { TrackRow } from '../components/TrackRow';
-import featuredSpotlightCover from '../assets/images/featured_spotlight_cover_1797424087331.jpg';
-import podcastStudioArt from '../assets/images/podcast_studio_art_1797424087780.jpg';
-import audiobookNightArt from '../assets/images/audiobook_night_art_1797424088798.jpg';
 
 type HomeCategoryTab = 'all' | 'music' | 'podcasts' | 'audiobooks';
 
@@ -60,90 +57,6 @@ const GENRE_TABS: Array<{ slug: string; label: string }> = [
   { slug: 'rnb', label: 'R&B' },
 ];
 
-const PODCAST_SHOWS: Array<{
-  id: string;
-  title: string;
-  host: string;
-  genreSlug: string;
-  cover: string;
-  duration: string;
-}> = [
-  {
-    id: 'pod-lofi-sessions',
-    title: 'Late Night Synth & Lo-Fi Sessions',
-    host: 'Meloori Originals · Ambient Talk & Beats',
-    genreSlug: 'lofi',
-    cover: podcastStudioArt,
-    duration: '42 min',
-  },
-  {
-    id: 'pod-desi-unplugged',
-    title: 'Desi Acoustic Stories & Studio Cuts',
-    host: 'Meloori Sessions · Artist Spotlight',
-    genreSlug: 'desi',
-    cover: featuredSpotlightCover,
-    duration: '36 min',
-  },
-  {
-    id: 'pod-electronic-pulse',
-    title: 'Afterhours Electronic Mixshow',
-    host: 'Meloori Club · Weekly Radio',
-    genreSlug: 'electronic',
-    cover: podcastStudioArt,
-    duration: '55 min',
-  },
-  {
-    id: 'pod-hiphop-cypher',
-    title: 'Underground Rhythm & Verse',
-    host: 'Meloori Culture · Culture & Beats',
-    genreSlug: 'hip-hop',
-    cover: featuredSpotlightCover,
-    duration: '29 min',
-  },
-];
-
-const AUDIOBOOK_CHAPTERS: Array<{
-  id: string;
-  title: string;
-  author: string;
-  genreSlug: string;
-  cover: string;
-  duration: string;
-}> = [
-  {
-    id: 'book-nocturnal-focus',
-    title: 'Nocturnal Focus: Deep Work Soundscapes',
-    author: 'Chapter 01 · Instrumental Reading Companion',
-    genreSlug: 'lofi',
-    cover: audiobookNightArt,
-    duration: '1h 12m',
-  },
-  {
-    id: 'book-midnight-rain',
-    title: 'Midnight Rain & Quiet Pages',
-    author: 'Chapter 02 · Calming Acoustic Chapters',
-    genreSlug: 'rnb',
-    cover: audiobookNightArt,
-    duration: '48 min',
-  },
-  {
-    id: 'book-ambient-horizons',
-    title: 'Ambient Horizons: Classic Storytelling',
-    author: 'Chapter 03 · Atmospheric Score',
-    genreSlug: 'electronic',
-    cover: featuredSpotlightCover,
-    duration: '54 min',
-  },
-  {
-    id: 'book-acoustic-memoirs',
-    title: 'Acoustic Memoirs in Minor Key',
-    author: 'Chapter 04 · Evening Unplugged',
-    genreSlug: 'pop',
-    cover: audiobookNightArt,
-    duration: '39 min',
-  },
-];
-
 export function HomeView({
   data,
   loading,
@@ -168,9 +81,41 @@ export function HomeView({
   const [selectedGenre, setSelectedGenre] = useState<string>('for-you');
   const [genreFeed, setGenreFeed] = useState<GenreFeedResponse | null>(null);
   const [genreLoading, setGenreLoading] = useState(false);
+  const [categoryTracks, setCategoryTracks] = useState<TrackItem[]>([]);
+  const [categoryCards, setCategoryCards] = useState<MediaCardItem[]>([]);
+  const [categoryLoading, setCategoryLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [adMuted, setAdMuted] = useState(true);
   const [spotlightLoading, setSpotlightLoading] = useState(false);
+
+  useEffect(() => {
+    if (activeCategory !== 'podcasts' && activeCategory !== 'audiobooks') {
+      return;
+    }
+    let cancelled = false;
+    setCategoryLoading(true);
+    const query = activeCategory === 'podcasts' ? 'music podcast episode' : 'full audiobook';
+    ytMusicApi
+      .search(query, 'all')
+      .then((res) => {
+        if (cancelled) return;
+        setCategoryTracks(res.tracks || []);
+        setCategoryCards([...(res.playlists || []), ...(res.albums || [])]);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCategoryTracks([]);
+          setCategoryCards([]);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setCategoryLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeCategory]);
 
   useEffect(() => {
     if (selectedGenre === 'for-you') {
@@ -308,37 +253,22 @@ export function HomeView({
     }
   };
 
+  const spotlightTrack = allHomeTracks[0] || null;
+  const spotlightCard = allHomeCards[0] || null;
+
   const handlePlaySpotlight = async () => {
-    if (allHomeTracks.length > 0) {
-      onPlayTrack(allHomeTracks[0], allHomeTracks.slice(0, 20));
+    if (spotlightTrack) {
+      onPlayTrack(spotlightTrack, allHomeTracks.slice(0, 20));
       return;
     }
     setSpotlightLoading(true);
     try {
-      const res = await ytMusicApi.getGenre('desi');
+      const res = await ytMusicApi.getGenre('pop');
       if (res.tracks.length > 0) {
         onPlayTrack(res.tracks[0], res.tracks);
       }
     } finally {
       setSpotlightLoading(false);
-    }
-  };
-
-  const handlePlayCategoryCollection = async (genreSlug: string) => {
-    setSpotlightLoading(true);
-    try {
-      const res = await ytMusicApi.getGenre(genreSlug);
-      if (res.tracks.length > 0) {
-        onPlayTrack(res.tracks[0], res.tracks);
-        return;
-      }
-    } catch {
-      // Fallback to loaded home tracks if genre search is limited
-    } finally {
-      setSpotlightLoading(false);
-    }
-    if (allHomeTracks.length > 0) {
-      onPlayTrack(allHomeTracks[0], allHomeTracks);
     }
   };
 
@@ -450,89 +380,95 @@ export function HomeView({
         </button>
       </div>
 
-      {/* PODCASTS TAB */}
-      {activeCategory === 'podcasts' && (
-        <section aria-labelledby="podcasts-heading" className="space-y-5">
+      {/* PODCASTS & AUDIOBOOKS TABS (Live Catalog Results) */}
+      {(activeCategory === 'podcasts' || activeCategory === 'audiobooks') && (
+        <section aria-labelledby="category-live-heading" className="space-y-6">
           <div className="flex items-center justify-between gap-4">
             <div>
-              <h2 id="podcasts-heading" className="font-display text-xl sm:text-2xl font-bold text-white">
-                Music Podcasts &amp; Radio Shows
+              <h2 id="category-live-heading" className="font-display text-xl sm:text-2xl font-bold text-white">
+                {activeCategory === 'podcasts' ? 'Music Podcasts & Shows' : 'Audiobooks & Spoken Word'}
               </h2>
               <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">
-                Curated artist conversations, weekly studio mixes, and uninterrupted sound sessions.
+                {activeCategory === 'podcasts'
+                  ? 'Live music podcasts, artist interviews, and radio episodes.'
+                  : 'Listen to real audiobooks, stories, and narrated sessions.'}
               </p>
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {PODCAST_SHOWS.map((show) => (
+            {categoryTracks.length > 0 && (
               <button
-                key={show.id}
                 type="button"
-                onClick={() => void handlePlayCategoryCollection(show.genreSlug)}
-                className="group flex items-center gap-3.5 p-3 rounded-xl bg-[#18181C] hover:bg-[#24242A] border border-white/[0.06] text-left transition-colors cursor-pointer"
+                onClick={() => onPlayTrack(categoryTracks[0], categoryTracks)}
+                className="px-4 py-2 rounded-full bg-[#1ED760] hover:bg-[#1FDF64] text-black text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <div className="w-20 h-20 rounded-lg overflow-hidden shrink-0 bg-[#111114]">
-                  <img
-                    src={show.cover}
-                    alt={show.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                </div>
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="text-sm font-semibold text-white line-clamp-2">{show.title}</div>
-                  <div className="text-xs text-zinc-400 truncate">
-                    {show.host} · {show.duration}
-                  </div>
-                </div>
-                <span className="w-10 h-10 rounded-full bg-[#1ED760] text-black flex items-center justify-center shrink-0 opacity-95 group-hover:scale-105 transition-transform">
-                  <Play className="w-4 h-4 fill-black ml-0.5" aria-hidden="true" />
-                </span>
+                Play All
               </button>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* AUDIOBOOKS TAB */}
-      {activeCategory === 'audiobooks' && (
-        <section aria-labelledby="audiobooks-heading" className="space-y-5">
-          <div>
-            <h2 id="audiobooks-heading" className="font-display text-xl sm:text-2xl font-bold text-white">
-              Audiobooks &amp; Focus Chapters
-            </h2>
-            <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">
-              Long-form nocturnal listening, ambient soundscapes, and acoustic chapters.
-            </p>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-            {AUDIOBOOK_CHAPTERS.map((book) => (
+          {categoryLoading ? (
+            <div className="space-y-3 animate-pulse">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div key={idx} className="h-14 rounded-lg bg-[#18181C]" />
+              ))}
+            </div>
+          ) : categoryTracks.length === 0 && categoryCards.length === 0 ? (
+            <div className="py-12 text-center rounded-2xl bg-[#141418] border border-white/[0.06] space-y-3">
+              <p className="text-sm text-zinc-300">
+                No {activeCategory} loaded right now. Try searching directly or explore music tracks.
+              </p>
               <button
-                key={book.id}
                 type="button"
-                onClick={() => void handlePlayCategoryCollection(book.genreSlug)}
-                className="group rounded-xl bg-[#18181C] hover:bg-[#232329] border border-white/[0.06] p-3 text-left transition-colors flex flex-col gap-3 cursor-pointer"
+                onClick={() =>
+                  onNavigate({
+                    view: 'search',
+                    query: activeCategory === 'podcasts' ? 'podcast' : 'audiobook',
+                    filter: 'all',
+                  })
+                }
+                className="px-4 py-2 rounded-full bg-[#1ED760] text-black text-xs font-bold cursor-pointer"
               >
-                <div className="relative aspect-square w-full rounded-lg overflow-hidden bg-[#111114]">
-                  <img
-                    src={book.cover}
-                    alt={book.title}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <span className="absolute right-2.5 bottom-2.5 w-10 h-10 rounded-full bg-[#1ED760] text-black flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-opacity">
-                    <Play className="w-4 h-4 fill-black ml-0.5" aria-hidden="true" />
-                  </span>
-                </div>
-                <div className="min-w-0 space-y-1">
-                  <div className="text-sm font-semibold text-white line-clamp-2">{book.title}</div>
-                  <div className="text-xs text-zinc-400 truncate">
-                    {book.author} · {book.duration}
-                  </div>
-                </div>
+                Search {activeCategory === 'podcasts' ? 'Podcasts' : 'Audiobooks'}
               </button>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="space-y-8">
+              {categoryTracks.length > 0 && (
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-x-6 gap-y-1">
+                  {categoryTracks.slice(0, 12).map((track, idx) => (
+                    <TrackRow
+                      key={`${track.id}-${idx}`}
+                      track={track}
+                      index={idx}
+                      isCurrent={currentTrack?.id === track.id}
+                      isPlaying={isPlaying}
+                      isLiked={likedIds.has(track.id)}
+                      userPlaylists={userPlaylists}
+                      onPlay={(t) => onPlayTrack(t, categoryTracks)}
+                      onToggleLike={onToggleLike}
+                      onAddToQueue={onAddToQueue}
+                      onAddToPlaylist={onAddToPlaylist}
+                      onCreatePlaylistWithTrack={onCreatePlaylistWithTrack}
+                      onNavigate={onNavigate}
+                      showAlbum={false}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {categoryCards.length > 0 && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                  {categoryCards.slice(0, 10).map((card) => (
+                    <MediaCard
+                      key={card.id}
+                      item={card}
+                      onNavigate={onNavigate}
+                      onPlayTrack={(t) => onPlayTrack(t)}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -595,12 +531,12 @@ export function HomeView({
             </section>
           )}
 
-          {/* Featured Spotlight / Advertisement Section (Screenshot 1) */}
-          {activeCategory === 'all' && selectedGenre === 'for-you' && (
+          {/* Featured Live Spotlight Section */}
+          {activeCategory === 'all' && selectedGenre === 'for-you' && (spotlightTrack || spotlightCard) && (
             <section aria-label="Featured spotlight">
               <div className="rounded-2xl bg-[#16161B] border border-white/[0.08] overflow-hidden">
                 <div className="flex items-center justify-between px-4 py-2.5">
-                  <span className="text-xs font-medium text-zinc-300">Advertisement</span>
+                  <span className="text-xs font-medium text-zinc-300">Featured Today</span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -625,24 +561,30 @@ export function HomeView({
                 </div>
 
                 <div className="relative h-44 sm:h-52 w-full overflow-hidden bg-black">
-                  <img
-                    src={featuredSpotlightCover}
-                    alt="Meloori Featured Studio Mix"
-                    className="w-full h-full object-cover"
+                  <Artwork
+                    src={spotlightTrack?.thumbnail || spotlightCard?.thumbnail || ''}
+                    alt={spotlightTrack?.title || spotlightCard?.title || 'Featured music'}
+                    className="w-full h-full"
+                    rounded="sm"
+                    width={640}
+                    height={320}
+                    priority
                   />
                   <div
                     aria-hidden="true"
-                    className="absolute inset-0 bg-gradient-to-t from-[#16161B] via-black/30 to-transparent"
+                    className="absolute inset-0 bg-gradient-to-t from-[#16161B] via-black/35 to-transparent"
                   />
                 </div>
 
                 <div className="px-4 py-3.5 flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <div className="text-sm sm:text-base font-semibold text-white truncate">
-                      Filtr India · Meloori Fresh Hits
+                      {spotlightTrack?.title || spotlightCard?.title}
                     </div>
                     <div className="text-xs text-zinc-400 truncate">
-                      Non-stop trending tracks with continuous background playback
+                      {spotlightTrack
+                        ? spotlightTrack.artists.map((a) => a.name).join(', ')
+                        : spotlightCard?.subtitle || 'Trending right now on Meloori'}
                     </div>
                   </div>
                   <button

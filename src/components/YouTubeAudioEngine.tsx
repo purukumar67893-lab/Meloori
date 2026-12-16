@@ -943,14 +943,12 @@ export const YouTubeAudioEngine = memo(
                 : pendingSeekRef.current || lastAudioTimeRef.current || 0
             );
 
-            // Retry once with upstream stream cache refresh before dropping to iframe fallback
-            if (!html5RetryIdsRef.current.has(currentId)) {
+            // Retry once with upstream stream cache refresh ONLY if playback had already started
+            if (resumeSec > 1 && !html5RetryIdsRef.current.has(currentId)) {
               switchingSrcRef.current = true;
               html5RetryIdsRef.current.add(currentId);
-              if (resumeSec > 0) {
-                pendingSeekRef.current = resumeSec;
-                lastAudioTimeRef.current = resumeSec;
-              }
+              pendingSeekRef.current = resumeSec;
+              lastAudioTimeRef.current = resumeSec;
               audio.src = buildStreamUrl(currentId, desiredRef.current.track, true);
               if (desiredRef.current.isPlaying) {
                 void audio.play().catch((err: unknown) => {
@@ -966,7 +964,7 @@ export const YouTubeAudioEngine = memo(
               return;
             }
 
-            // Preserve current position and temporarily cool down HTML5 for 2 minutes before handoff
+            // Preserve current position and immediately hand off to iframe fallback
             switchingSrcRef.current = false;
             html5FailedUntilRef.current.set(currentId, Date.now() + 2 * 60 * 1000);
             intentionalAudioPauseRef.current = true;

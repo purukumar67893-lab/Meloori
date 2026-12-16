@@ -1243,14 +1243,19 @@ export default function App() {
             const replacement = res.tracks?.find((t) => !fallbackTriedRef.current.has(t.id));
             if (replacement) {
               setPlaybackError(null);
+              const mergedTrack: TrackItem = {
+                ...currentTrack,
+                id: replacement.id,
+                duration: replacement.duration || currentTrack.duration,
+              };
               setQueue((prev) =>
-                prev.map((item, idx) =>
-                  idx === queueIndex
-                    ? { ...currentTrack, id: replacement.id, duration: replacement.duration || currentTrack.duration }
-                    : item
-                )
+                prev.map((item, idx) => (idx === queueIndex ? mergedTrack : item))
               );
+              audioEngineRef.current?.activateTrack(replacement.id, 0, mergedTrack);
               setIsPlaying(true);
+            } else if (queueRef.current.length > 1 && queueIndexRef.current + 1 < queueRef.current.length) {
+              setPlaybackError(null);
+              handleNext();
             } else {
               setPlaybackError(
                 code === 101 || code === 150
@@ -1262,10 +1267,21 @@ export default function App() {
             }
           })
           .catch(() => {
-            setPlaybackError('Track unavailable to stream here.');
-            setIsPlaying(false);
-            setIsBuffering(false);
+            if (queueRef.current.length > 1 && queueIndexRef.current + 1 < queueRef.current.length) {
+              setPlaybackError(null);
+              handleNext();
+            } else {
+              setPlaybackError('Track unavailable to stream here.');
+              setIsPlaying(false);
+              setIsBuffering(false);
+            }
           });
+        return;
+      }
+
+      if (queueRef.current.length > 1 && queueIndexRef.current + 1 < queueRef.current.length) {
+        setPlaybackError(null);
+        handleNext();
         return;
       }
 
@@ -1277,7 +1293,7 @@ export default function App() {
       setIsPlaying(false);
       setIsBuffering(false);
     },
-    [currentTrack, queueIndex]
+    [currentTrack, queueIndex, handleNext]
   );
 
   const pageTitle = useMemo(() => {

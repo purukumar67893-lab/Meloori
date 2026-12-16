@@ -136,6 +136,8 @@ const GENRE_CONFIG: Record<string, { title: string; query: string }> = {
 
 let ytPromise: Promise<Innertube> | null = null;
 let ytStreamPromise: Promise<Innertube> | null = null;
+let youtubePlayerBlockedUntil = 0;
+let youtubeNextBlockedUntil = 0;
 
 async function getYouTubeClient(): Promise<Innertube> {
   if (!ytPromise) {
@@ -217,10 +219,27 @@ function cleanMatchText(input: string): string {
       ' '
     )
     .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\|\|.*$/g, ' ')
     .replace(/\|.*$/g, ' ')
+    .replace(/\b(official music video|official video|official audio|lyrical video|lyric video|full video|full audio|full song)\b/gi, ' ')
     .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+const EXPLICIT_AI_MUSIC_RE =
+  /(?:\b(?:ai\s+(?:cover|song|music|version|remix|vocal|vocals|generated|singer|voice)|suno\s+ai|udio\s+ai|ai[- ]generated\s+(?:song|music|track|audio))\b)/i;
+
+function isExplicitAiMusic(...fields: Array<string | undefined>): boolean {
+  return fields.some((f) => typeof f === 'string' && EXPLICIT_AI_MUSIC_RE.test(f));
+}
+
+function isUpstreamRateLimitedError(err: unknown): boolean {
+  const msg =
+    err instanceof Error
+      ? `${err.message} ${String((err as { info?: unknown }).info || '')}`
+      : String(err || '');
+  return /status code 403|status code 429|automated queries|Too Many Requests/i.test(msg);
 }
 
 async function fetchYouTubeOEmbedMetadata(
@@ -301,22 +320,32 @@ function buildSaavnMatchPlan(
   fromOembed: boolean
 ): { searchQuery: string; targets: CandidateMatchTarget[] } | null {
   if (!fromOembed) {
-    const cleanTitle = cleanMatchText(rawTitle.replace(/\([^)]*\)/g, ' ')) || cleanMatchText(rawTitle);
+    const primarySegment = rawTitle.split(/\s*(?:\|\||\|)\s*/)[0] || rawTitle;
+    const dashParts = primarySegment.split(/\s+-\s+/).map((s) => cleanMatchText(s.replace(/\([^)]*\)/g, ' '))).filter(Boolean);
+    const cleanTitle = cleanMatchText(primarySegment.replace(/\([^)]*\)/g, ' ')) || cleanMatchText(rawTitle);
     const cleanArtist = cleanMatchText(rawArtist.replace(/\s*-\s*topic$/i, ''));
     let finalTitle = cleanTitle;
     if (cleanArtist && finalTitle.startsWith(`${cleanArtist} `)) {
       finalTitle = finalTitle.slice(cleanArtist.length).trim();
     }
     if (!finalTitle || finalTitle.length < 2) return null;
+    const targets: CandidateMatchTarget[] = [
+      {
+        cleanTitle: finalTitle,
+        cleanArtist,
+        requireArtist: Boolean(cleanArtist),
+      },
+    ];
+    if (dashParts.length >= 2 && dashParts[0].length >= 2 && dashParts[1].length >= 2) {
+      targets.push({ cleanTitle: dashParts[0], cleanArtist: dashParts[1], requireArtist: true });
+      targets.push({ cleanTitle: dashParts[1], cleanArtist: dashParts[0], requireArtist: true });
+    }
+    if (cleanArtist) {
+      targets.push({ cleanTitle: finalTitle, cleanArtist, requireArtist: false });
+    }
     return {
-      searchQuery: `${finalTitle} ${cleanArtist}`.trim(),
-      targets: [
-        {
-          cleanTitle: finalTitle,
-          cleanArtist,
-          requireArtist: Boolean(cleanArtist),
-        },
-      ],
+      searchQuery: `${dashParts[0] || finalTitle} ${cleanArtist || dashParts[1] || ''}`.trim(),
+      targets,
     };
   }
 
@@ -564,35 +593,30 @@ async function resolveSaavnAudioStream(
   }
 }
 
-async function resolveAudioStreamForVideo(
+async function tryResolveYouTubeDirectStream(
   videoId: string,
-  forceRefresh = false,
-  titleHint?: string,
-  artistHint?: string,
-  skipYouTube = false
+  cacheKey: string
 ): Promise<ResolvedAudioStream | null> {
-  const cacheKey = `audio-stream-url:${videoId}`;
-  if (!forceRefresh) {
-    const cached = getCached<ResolvedAudioStream>(cacheKey);
-    if (cached && isAllowedMediaStreamUrl(cached.url) && (!skipYouTube || cached.source !== 'youtube')) {
-      return cached;
-    }
-  } else {
-    cache.delete(cacheKey);
+  if (Date.now() < youtubePlayerBlockedUntil) {
+    return null;
   }
 
-  if (!skipYouTube) {
-    try {
-      const yt = await getStreamYouTubeClient();
-      const clientOrder = ['IOS', 'ANDROID_VR', 'ANDROID', 'MWEB', 'TV'] as const;
+  try {
+    const yt = await getStreamYouTubeClient();
+    const clientOrder = ['IOS', 'ANDROID_VR'] as const;
 
-      for (const client of clientOrder) {
-        try {
-          const info = await yt.getBasicInfo(videoId, { client });
-          const status = info.playability_status?.status;
-          if (status && status !== 'OK' && status !== 'LIVE_STREAM_OFFLINE') {
-            continue;
-          }
+    for (const client of clientOrder) {
+      try {
+        const info = await Promise.race([
+          yt.getBasicInfo(videoId, { client }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('YouTube player lookup timeout')), 3500)
+          ),
+        ]);
+        const status = info.playability_status?.status;
+        if (status && status !== 'OK' && status !== 'LIVE_STREAM_OFFLINE') {
+          continue;
+        }
 
         const adaptive = Array.isArray(info.streaming_data?.adaptive_formats)
           ? info.streaming_data.adaptive_formats
@@ -602,7 +626,6 @@ async function resolveAudioStreamForVideo(
         );
         if (audioFormats.length === 0) continue;
 
-        // Prefer audio/mp4 (AAC) for universal iOS Safari + Android Chrome + desktop HTML5 <audio> playback
         const mp4Formats = audioFormats
           .filter((f) => f.mime_type.includes('audio/mp4'))
           .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
@@ -641,18 +664,53 @@ async function resolveAudioStreamForVideo(
         const expiryMs = getStreamUrlExpiryMs(decipheredUrl);
         const ttlMs = Math.max(60_000, Math.min(25 * 60 * 1000, expiryMs - Date.now() - 90_000));
         return setCached(cacheKey, resolved, ttlMs);
-        } catch {
-          // Try next YouTube client profile
+      } catch (err) {
+        if (isUpstreamRateLimitedError(err)) {
+          youtubePlayerBlockedUntil = Date.now() + 10 * 60 * 1000;
+          break;
         }
       }
-    } catch {
-      // Fall back to direct audio stream resolver below
+    }
+  } catch (err) {
+    if (isUpstreamRateLimitedError(err)) {
+      youtubePlayerBlockedUntil = Date.now() + 10 * 60 * 1000;
     }
   }
+  return null;
+}
 
-  const saavnStream = await resolveSaavnAudioStream(videoId, titleHint, artistHint);
+async function resolveAudioStreamForVideo(
+  videoId: string,
+  forceRefresh = false,
+  titleHint?: string,
+  artistHint?: string,
+  skipYouTube = false
+): Promise<ResolvedAudioStream | null> {
+  const cacheKey = `audio-stream-url:${videoId}`;
+  if (!forceRefresh) {
+    const cached = getCached<ResolvedAudioStream>(cacheKey);
+    if (cached && isAllowedMediaStreamUrl(cached.url) && (!skipYouTube || cached.source !== 'youtube')) {
+      return cached;
+    }
+  } else {
+    cache.delete(cacheKey);
+  }
+
+  // Run fast direct audio lookup in parallel with a single bounded YouTube player check
+  // so tracks resolve in < 1s when YouTube blocks datacenter IPs instead of stalling 40s.
+  const saavnPromise = resolveSaavnAudioStream(videoId, titleHint, artistHint).catch(() => null);
+  const ytPromiseDirect = skipYouTube
+    ? Promise.resolve(null)
+    : tryResolveYouTubeDirectStream(videoId, cacheKey);
+
+  const saavnStream = await saavnPromise;
   if (saavnStream && isAllowedMediaStreamUrl(saavnStream.url)) {
     return setCached(cacheKey, saavnStream, 20 * 60 * 1000);
+  }
+
+  const ytStream = await ytPromiseDirect;
+  if (ytStream && isAllowedMediaStreamUrl(ytStream.url)) {
+    return ytStream;
   }
 
   return null;
@@ -812,6 +870,10 @@ function normalizeTrack(raw: unknown, fallbackThumb = '', fallbackAlbum?: { id?:
 
   const title = extractText(item.title || item.name) || 'Untitled Track';
   const artists = extractArtists(item);
+  const subtitle = extractText(item.subtitle);
+  if (isExplicitAiMusic(title, subtitle, ...artists.map((a) => a.name))) {
+    return null;
+  }
 
   let album: { id?: string; name: string } | undefined = fallbackAlbum;
   if (item.album && typeof item.album === 'object') {
@@ -838,7 +900,6 @@ function normalizeTrack(raw: unknown, fallbackThumb = '', fallbackAlbum?: { id?:
   const thumbnail = extractThumbnail(item, 544) || fallbackThumb;
   const itemType = item.item_type === 'video' ? 'video' : 'song';
   const views = extractText(item.views);
-  const subtitle = extractText(item.subtitle);
 
   return {
     id: videoId,
@@ -873,6 +934,12 @@ function normalizeCard(raw: unknown): MediaCardItem | null {
   const title = extractText(item.title || item.name);
   if (!title) return null;
 
+  const artists = extractArtists(item);
+  const subtitleText = extractText(item.subtitle);
+  if (isExplicitAiMusic(title, subtitleText, ...artists.map((a) => a.name))) {
+    return null;
+  }
+
   const rawType = String(item.item_type || '').toLowerCase();
   let itemType: MediaCardItem['itemType'] = 'playlist';
   if (rawType === 'album' || id.startsWith('MPRE')) itemType = 'album';
@@ -882,8 +949,6 @@ function normalizeCard(raw: unknown): MediaCardItem | null {
     itemType = rawType === 'video' ? 'video' : 'song';
   }
 
-  const artists = extractArtists(item);
-  const subtitleText = extractText(item.subtitle);
   const authorText = item.author && typeof item.author === 'object' ? extractText((item.author as Record<string, unknown>).name) : '';
   const year = extractText(item.year);
 
@@ -1901,14 +1966,6 @@ export async function createApiApp(): Promise<express.Express> {
     }
   }
 
-  function isUpstreamRateLimitedError(err: unknown): boolean {
-    const msg =
-      err instanceof Error
-        ? `${err.message} ${String((err as { info?: unknown }).info || '')}`
-        : String(err || '');
-    return /status code 403|status code 429|automated queries|Too Many Requests/i.test(msg);
-  }
-
   function parseUpNextContents(contents: unknown[]): TrackItem[] {
     const tracks: TrackItem[] = [];
     for (const raw of contents || []) {
@@ -2872,12 +2929,16 @@ export async function createApiApp(): Promise<express.Express> {
       const yt = await getYouTubeClient();
       let tracks: TrackItem[] = [];
 
-      try {
-        const upNext = await yt.music.getUpNext(videoId);
-        tracks = parseUpNextContents((upNext.contents as unknown[]) || []);
-      } catch (err) {
-        if (!isUpstreamRateLimitedError(err)) {
-          console.warn('Up Next upstream unavailable, using radio fallback:', err instanceof Error ? err.message : err);
+      if (Date.now() >= youtubeNextBlockedUntil) {
+        try {
+          const upNext = await yt.music.getUpNext(videoId);
+          tracks = parseUpNextContents((upNext.contents as unknown[]) || []);
+        } catch (err) {
+          if (isUpstreamRateLimitedError(err)) {
+            youtubeNextBlockedUntil = Date.now() + 10 * 60 * 1000;
+          } else {
+            console.warn('Up Next upstream unavailable, using radio fallback:', err instanceof Error ? err.message : err);
+          }
         }
       }
 
@@ -2910,10 +2971,23 @@ export async function createApiApp(): Promise<express.Express> {
       if (cached) return res.json(cached);
 
       const yt = await getYouTubeClient();
-      const [infoRes, upNextRes] = await Promise.allSettled([
-        yt.music.getInfo(videoId),
-        yt.music.getUpNext(videoId),
-      ]);
+      const canCallNext = Date.now() >= youtubeNextBlockedUntil;
+      const [infoRes, upNextRes] = canCallNext
+        ? await Promise.allSettled([
+            yt.music.getInfo(videoId),
+            yt.music.getUpNext(videoId),
+          ])
+        : ([
+            { status: 'rejected', reason: new Error('cooldown') },
+            { status: 'rejected', reason: new Error('cooldown') },
+          ] as const);
+
+      if (
+        (infoRes.status === 'rejected' && isUpstreamRateLimitedError(infoRes.reason)) ||
+        (upNextRes.status === 'rejected' && isUpstreamRateLimitedError(upNextRes.reason))
+      ) {
+        youtubeNextBlockedUntil = Date.now() + 10 * 60 * 1000;
+      }
 
       let relatedTracks: TrackItem[] =
         upNextRes.status === 'fulfilled'
