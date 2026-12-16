@@ -6,6 +6,7 @@ import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   reauthenticateWithCredential,
@@ -14,6 +15,7 @@ import {
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
@@ -132,12 +134,18 @@ export function formatFirebaseAuthError(error: unknown): string | null {
   if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
     return null;
   }
+  if (code === EMBEDDED_BROWSER_ERROR) {
+    return 'Google sign-in does not work inside in-app browsers (WhatsApp, Instagram, Facebook, etc.). Open this page in Chrome or Safari using the menu (⋮ or Share → "Open in browser"), or sign in with email below.';
+  }
   if (code === 'auth/popup-blocked') {
     return 'Sign-in popup was blocked by your browser. Please allow popups for Meloori and try again.';
   }
   if (code === 'auth/unauthorized-domain') {
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-    return `Domain "${host}" is not authorized in Firebase Authentication. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+    return `Google sign-in is not enabled for "${host}" yet. The site owner must add this domain in Firebase Console → Authentication → Settings → Authorized domains. You can still create an account with email below.`;
+  }
+  if (code === 'auth/operation-not-supported-in-this-environment' || code === 'auth/web-storage-unsupported') {
+    return 'This browser is blocking sign-in storage (private mode or strict cookie settings). Please open Meloori in a normal Chrome, Safari, Edge or Firefox window and try again.';
   }
   if (code === 'auth/operation-not-allowed') {
     return 'This sign-in method is not enabled in Firebase Authentication yet. Enable it in Firebase Console → Authentication → Sign-in method.';
@@ -191,20 +199,57 @@ function getActionUrl(path = '/auth'): { url: string } | undefined {
   return { url: `${origin}${path}` };
 }
 
+const CONTINUE_URL_ERRORS = new Set([
+  'auth/unauthorized-continue-uri',
+  'auth/invalid-continue-uri',
+  'auth/missing-continue-uri',
+]);
+
+function getErrorCode(error: unknown): string {
+  return typeof error === 'object' && error !== null && 'code' in error
+    ? String((error as { code?: string }).code || '')
+    : '';
+}
+
+// Email links carry a continue URL pointing back at the current domain. Firebase rejects it
+// when the domain is not in the authorized list, so retry with the default Firebase action page.
+async function withContinueUrlFallback(send: (cfg?: { url: string }) => Promise<void>): Promise<void> {
+  const actionCfg = getActionUrl('/auth');
+  try {
+    await send(actionCfg);
+  } catch (error) {
+    if (actionCfg && CONTINUE_URL_ERRORS.has(getErrorCode(error))) {
+      await send(undefined);
+      return;
+    }
+    throw error;
+  }
+}
+
 export async function signUpWithEmail(
   displayName: string,
   email: string,
   password: string
-): Promise<User> {
+): Promise<{ user: User; verificationSent: boolean }> {
   const cleanName = displayName.trim().slice(0, 120);
   const cleanEmail = email.trim();
   const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
   if (cleanName) {
-    await updateProfile(cred.user, { displayName: cleanName });
+    try {
+      await updateProfile(cred.user, { displayName: cleanName });
+    } catch (error) {
+      console.error('Failed to set display name after sign-up:', error);
+    }
   }
-  const actionCfg = getActionUrl('/auth');
-  await sendEmailVerification(cred.user, actionCfg);
-  return cred.user;
+  // The account already exists at this point, so a failed email must not surface as a failed sign-up.
+  let verificationSent = true;
+  try {
+    await withContinueUrlFallback((cfg) => sendEmailVerification(cred.user, cfg));
+  } catch (error) {
+    console.error('Failed to send verification email after sign-up:', error);
+    verificationSent = false;
+  }
+  return { user: cred.user, verificationSent };
 }
 
 export async function signInWithEmail(email: string, password: string): Promise<User> {
@@ -212,9 +257,39 @@ export async function signInWithEmail(email: string, password: string): Promise<
   return cred.user;
 }
 
-export async function signInWithGoogle(): Promise<User> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  return cred.user;
+export const EMBEDDED_BROWSER_ERROR = 'app/embedded-browser';
+
+// Google blocks OAuth inside app webviews (disallowed_useragent), which is where shared links open on phones.
+export function isEmbeddedBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /WhatsApp|Instagram|FBAN|FBAV|FB_IAB|FBIOS|Messenger|Line\/|Snapchat|MicroMessenger|LinkedInApp|Twitter|TikTok|musical_ly|BytedanceWebview|Pinterest/i.test(
+    ua
+  ) || /Android.*;\s*wv\)/i.test(ua);
+}
+
+export async function signInWithGoogle(): Promise<User | null> {
+  if (isEmbeddedBrowser()) {
+    throw Object.assign(new Error('Google sign-in is not supported in in-app browsers.'), {
+      code: EMBEDDED_BROWSER_ERROR,
+    });
+  }
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    return cred.user;
+  } catch (error) {
+    const code = getErrorCode(error);
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function completeRedirectSignIn(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  return result?.user ?? null;
 }
 
 export async function signOutUser(): Promise<void> {
@@ -222,8 +297,7 @@ export async function signOutUser(): Promise<void> {
 }
 
 export async function requestPasswordReset(email: string): Promise<void> {
-  const actionCfg = getActionUrl('/auth');
-  await sendPasswordResetEmail(auth, email.trim(), actionCfg);
+  await withContinueUrlFallback((cfg) => sendPasswordResetEmail(auth, email.trim(), cfg));
 }
 
 export async function checkPasswordResetCode(oobCode: string): Promise<string> {
@@ -247,8 +321,8 @@ export async function resendVerificationEmail(): Promise<void> {
   if (!auth.currentUser) {
     throw new Error('Please sign in first to resend a verification email.');
   }
-  const actionCfg = getActionUrl('/auth');
-  await sendEmailVerification(auth.currentUser, actionCfg);
+  const currentUser = auth.currentUser;
+  await withContinueUrlFallback((cfg) => sendEmailVerification(currentUser, cfg));
 }
 
 export async function refreshAuthUser(): Promise<User | null> {
