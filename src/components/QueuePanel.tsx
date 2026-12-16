@@ -183,7 +183,7 @@ export function QueuePanel({
                           type="button"
                           onClick={() => onRemoveFromQueue(idx)}
                           aria-label={`Remove ${item.title} from queue`}
-                          className="p-1 text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-white transition-opacity"
+                          className="p-1 text-zinc-400 opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-white transition-opacity"
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                         </button>

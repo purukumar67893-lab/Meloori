@@ -10,7 +10,9 @@ import {
   ListMusic,
   Loader2,
   LogOut,
+  RefreshCw,
   ShieldCheck,
+  Sparkles,
   User as UserIcon,
 } from 'lucide-react';
 import {
@@ -20,15 +22,19 @@ import {
   updateUserAccountProfile,
   type AuthUser,
 } from '../lib/firebase';
-import type { UserProfileData, ViewRoute } from '../types/music';
+import type { UserProfileData, UserUsageData, ViewRoute } from '../types/music';
 
 interface AccountViewProps {
   authUser: AuthUser;
   profile: UserProfileData | null;
+  usage: UserUsageData | null;
+  aiHistoryCount: number;
   likedCount: number;
   playlistsCount: number;
   recentCount: number;
   authBusy: boolean;
+  syncError?: string | null;
+  onRetrySync?: () => void;
   onProfileUpdated: (profile: UserProfileData) => void;
   onSignOut: () => Promise<void>;
   onNavigate: (route: ViewRoute) => void;
@@ -63,10 +69,14 @@ const TIMEZONE_OPTIONS = [
 export function AccountView({
   authUser,
   profile,
+  usage,
+  aiHistoryCount,
   likedCount,
   playlistsCount,
   recentCount,
   authBusy,
+  syncError = null,
+  onRetrySync,
   onProfileUpdated,
   onSignOut,
   onNavigate,
@@ -237,6 +247,10 @@ export function AccountView({
                   .filter(Boolean)
                   .join(' + ') || 'Verified Account'}
               </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono text-[11px] text-zinc-400">
+                ID: {authUser.uid.slice(0, 8)}...
+              </span>
               {profile?.createdAt && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -255,6 +269,59 @@ export function AccountView({
         >
           <LogOut className="w-4 h-4" aria-hidden="true" />
           <span>{authBusy ? 'Signing out...' : 'Sign Out'}</span>
+        </button>
+      </section>
+
+      {syncError && (
+        <div
+          role="alert"
+          className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-100"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" aria-hidden="true" />
+            <span>{syncError}</span>
+          </div>
+          {onRetrySync && (
+            <button
+              type="button"
+              onClick={onRetrySync}
+              className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Retry Sync</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* AI Music Studio Credits Card */}
+      <section
+        aria-label="Daily AI credits balance"
+        className="rounded-2xl bg-gradient-to-r from-[#1A1219] via-[#141418] to-[#141418] border border-[#FF4D6D]/25 p-5 md:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+      >
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#FF4D6D]">
+            <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>AI Music Studio Credits</span>
+          </div>
+          <div className="flex flex-wrap items-baseline gap-2.5">
+            <span className="font-display text-2xl font-bold text-white tabular-nums">
+              {usage ? usage.remainingCredits : 15} / {usage ? usage.dailyLimit : 15}
+            </span>
+            <span className="text-xs text-zinc-300">credits remaining today</span>
+          </div>
+          <p className="text-xs text-zinc-400">
+            Resets daily at midnight ({usage?.timezone || detectedTz}) · {aiHistoryCount} saved AI creation{aiHistoryCount === 1 ? '' : 's'}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate({ view: 'studio' })}
+          className="h-10 px-5 rounded-lg bg-[#D81B43] hover:bg-[#BE123C] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors shrink-0 cursor-pointer"
+        >
+          <Sparkles className="w-4 h-4" aria-hidden="true" />
+          <span>Open AI Music Studio</span>
         </button>
       </section>
 

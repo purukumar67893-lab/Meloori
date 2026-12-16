@@ -1,4 +1,5 @@
 import type {
+  AiGenerationMode,
   AlbumDetailResponse,
   ArtistDetailResponse,
   ExploreResponse,
@@ -33,6 +34,36 @@ export function getLocalDateKey(now = new Date()): string {
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
+
+export interface AiGenerateRequest {
+  mode: AiGenerationMode;
+  prompt: string;
+  mood?: string;
+  genre?: string;
+  language?: string;
+  trackTitle?: string;
+  trackArtist?: string;
+  timezone?: string;
+}
+
+export interface AiGenerateResponse {
+  mode: AiGenerationMode;
+  title: string;
+  content: string;
+  tracks: TrackItem[];
+}
+
+export const aiStudioApi = {
+  generate: (idToken: string, payload: AiGenerateRequest) =>
+    fetchJson<AiGenerateResponse>('/api/ai/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    }),
+};
 
 export const ytMusicApi = {
   getHome: (dateKey = getLocalDateKey(), refresh = false) =>

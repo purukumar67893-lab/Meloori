@@ -23,14 +23,24 @@ if (typeof window !== 'undefined' && 'trustedTypes' in window) {
   if (tt && !tt.defaultPolicy) {
     const ALLOWED_SCRIPT_ORIGINS = new Set([
       window.location.origin,
+      'https://meloori.vercel.app',
       'https://apis.google.com',
       'https://www.gstatic.com',
+      'https://ssl.gstatic.com',
+      'https://www.google.com',
       'https://accounts.google.com',
       'https://xenodochial-sandbox-1zbz0.firebaseapp.com',
       'https://www.youtube.com',
       'https://s.ytimg.com',
       'https://va.vercel-scripts.com',
     ]);
+    const isAllowedScriptHost = (origin: string, hostname: string) =>
+      ALLOWED_SCRIPT_ORIGINS.has(origin) ||
+      hostname.endsWith('.gstatic.com') ||
+      hostname.endsWith('.googleapis.com') ||
+      hostname.endsWith('.firebaseapp.com') ||
+      hostname.endsWith('.google.com') ||
+      hostname.endsWith('.vercel.app');
     try {
       tt.createPolicy('default', {
         createHTML: (input: string) =>
@@ -39,7 +49,10 @@ if (typeof window !== 'undefined' && 'trustedTypes' in window) {
             .replace(/\son[a-z]+\s*=/gi, ' data-blocked-handler='),
         createScriptURL: (input: string) => {
           const parsed = new URL(input, window.location.origin);
-          if (ALLOWED_SCRIPT_ORIGINS.has(parsed.origin)) {
+          if (
+            (parsed.protocol === 'https:' || parsed.origin === window.location.origin) &&
+            isAllowedScriptHost(parsed.origin, parsed.hostname)
+          ) {
             return parsed.href;
           }
           throw new TypeError(`Blocked untrusted script URL: ${parsed.origin}`);

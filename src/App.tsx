@@ -12,9 +12,11 @@ import {
 import { registerSonoraWebMcpTools } from './lib/webmcp';
 import {
   addTrackToPlaylistInFirestore,
+  checkGoogleRedirectResult,
   createPlaylistInFirestore,
   deletePlaylistInFirestore,
   formatFirebaseAuthError,
+  loadAiGenerationsHistory,
   loadUserLibrary,
   recordRecentTrackToFirestore,
   removeLikedTrackFromFirestore,
@@ -24,10 +26,12 @@ import {
   signOutUser,
   subscribeAuthState,
   syncSignedInUserProfile,
+  syncUserUsage,
   type AuthUser,
 } from './lib/firebase';
 import { libraryStorage } from './lib/storage';
 import type {
+  AiGenerationRecord,
   AuthMode,
   ExploreResponse,
   HomeFeedResponse,
@@ -37,6 +41,7 @@ import type {
   TrackItem,
   UserPlaylist,
   UserProfileData,
+  UserUsageData,
   ViewRoute,
 } from './types/music';
 import { PlayerBar } from './components/PlayerBar';
@@ -84,6 +89,35 @@ const SearchView = lazy(() =>
 const SongView = lazy(() =>
   import('./views/SongView').then((m) => ({ default: m.SongView }))
 );
+const StudioView = lazy(() =>
+  import('./views/StudioView').then((m) => ({ default: m.StudioView }))
+);
+
+const AUTH_REDIRECT_STORAGE_KEY = 'meloori_auth_redirect_v1';
+
+function savePendingRedirect(target: ViewRoute | null) {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!target || target.view === 'auth') {
+      sessionStorage.removeItem(AUTH_REDIRECT_STORAGE_KEY);
+    } else {
+      sessionStorage.setItem(AUTH_REDIRECT_STORAGE_KEY, JSON.stringify(target));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readPendingRedirect(): ViewRoute | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(AUTH_REDIRECT_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as ViewRoute;
+  } catch {
+    return null;
+  }
+}
 
 function ViewFallback() {
   return (
@@ -148,6 +182,8 @@ function routeFromLocation(pathname: string, search: string): ViewRoute {
       return { view: 'moods' };
     case '/library':
       return { view: 'library' };
+    case '/studio':
+      return { view: 'studio' };
     case '/account':
     case '/profile':
       return { view: 'account' };
@@ -186,6 +222,8 @@ function pathnameFromRoute(next: ViewRoute): string | null {
       return next.selectedMood ? null : '/moods';
     case 'library':
       return !next.tab && !next.playlistId ? '/library' : null;
+    case 'studio':
+      return '/studio';
     case 'account':
       return '/account';
     case 'auth':
@@ -398,62 +436,140 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [redirectChecking, setRedirectChecking] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [librarySyncError, setLibrarySyncError] = useState<string | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfileData | null>(null);
+  const [userUsage, setUserUsage] = useState<UserUsageData | null>(null);
+  const [aiHistory, setAiHistory] = useState<AiGenerationRecord[]>([]);
   const [likedTracks, setLikedTracks] = useState<TrackItem[]>([]);
   const [recentTracks, setRecentTracks] = useState<TrackItem[]>([]);
   const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>([]);
 
-  const pendingRedirectRef = useRef<ViewRoute | null>(null);
+  const pendingRedirectRef = useRef<ViewRoute | null>(readPendingRedirect());
   const routeRef = useRef(route);
   routeRef.current = route;
+  const hydratingAccountRef = useRef<{ uid: string; promise: Promise<void> } | null>(null);
 
-  const hydrateVerifiedAccount = useCallback(async (user: AuthUser) => {
-    if (!user.emailVerified) return;
-    try {
-      const profile = await syncSignedInUserProfile(user);
-      if (profile) setUserProfile(profile);
-      const lib = await loadUserLibrary(user.uid);
-      setLikedTracks(lib.likedTracks);
-      setRecentTracks(lib.recentTracks);
-      setUserPlaylists(lib.userPlaylists);
-    } catch (err) {
-      console.error('Failed to sync signed-in account data:', err);
-      setAuthError('Unable to load your synced library right now. Please refresh or try again.');
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
+  }, []);
+
+  const setPendingRedirect = useCallback((target: ViewRoute | null) => {
+    pendingRedirectRef.current = target;
+    savePendingRedirect(target);
+  }, []);
+
+  const hydrateVerifiedAccount = useCallback((user: AuthUser): Promise<void> => {
+    if (!user.emailVerified) return Promise.resolve();
+    if (hydratingAccountRef.current?.uid === user.uid) {
+      return hydratingAccountRef.current.promise;
     }
+
+    let currentHydration!: { uid: string; promise: Promise<void> };
+    const promise = (async () => {
+      setLibrarySyncError(null);
+      try {
+        const profile = await syncSignedInUserProfile(user);
+        if (profile) setUserProfile(profile);
+
+        const [libResult, usageResult, historyResult] = await Promise.allSettled([
+          loadUserLibrary(user.uid),
+          syncUserUsage(user.uid, profile?.timezone),
+          loadAiGenerationsHistory(user.uid),
+        ]);
+
+        if (libResult.status === 'fulfilled') {
+          setLikedTracks(libResult.value.likedTracks);
+          setRecentTracks(libResult.value.recentTracks);
+          setUserPlaylists(libResult.value.userPlaylists);
+        } else {
+          setLibrarySyncError('Unable to load some synced library items right now.');
+        }
+
+        if (usageResult.status === 'fulfilled' && usageResult.value) {
+          setUserUsage(usageResult.value);
+        }
+        if (historyResult.status === 'fulfilled') {
+          setAiHistory(historyResult.value);
+        }
+      } catch (err) {
+        console.error('Failed to sync signed-in account data:', err);
+        setLibrarySyncError('Unable to load your synced account data right now. Please retry.');
+      } finally {
+        if (hydratingAccountRef.current === currentHydration) {
+          hydratingAccountRef.current = null;
+        }
+      }
+    })();
+
+    currentHydration = { uid: user.uid, promise };
+    hydratingAccountRef.current = currentHydration;
+    return promise;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void checkGoogleRedirectResult()
+      .then((redirectUser) => {
+        if (!active) return;
+        if (redirectUser && !redirectUser.emailVerified) {
+          const target = pendingRedirectRef.current || { view: 'account' as const };
+          navigateRef.current({ view: 'auth', mode: 'verify', redirectTo: target });
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        const formatted = formatFirebaseAuthError(err);
+        if (formatted) {
+          setAuthError(formatted);
+        }
+      })
+      .finally(() => {
+        if (active) setRedirectChecking(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     const unsubAuth = subscribeAuthState((nextUser) => {
       setAuthUser(nextUser);
       setAuthReady(true);
-      setAuthError(null);
+      if (nextUser) {
+        setAuthError(null);
+      }
 
       if (nextUser && nextUser.emailVerified) {
         void hydrateVerifiedAccount(nextUser);
         const currentRoute = routeRef.current;
         if (currentRoute.view === 'auth' && currentRoute.mode !== 'reset') {
-          const target = currentRoute.redirectTo || pendingRedirectRef.current || { view: 'account' };
-          pendingRedirectRef.current = null;
+          const target = currentRoute.redirectTo || pendingRedirectRef.current || { view: 'account' as const };
+          setPendingRedirect(null);
           navigateRef.current(target);
         }
       } else if (!nextUser) {
+        hydratingAccountRef.current = null;
+        setLibrarySyncError(null);
         setUserProfile(null);
+        setUserUsage(null);
+        setAiHistory([]);
         setLikedTracks([]);
         setRecentTracks([]);
         setUserPlaylists([]);
       }
     });
     return () => unsubAuth();
-  }, [hydrateVerifiedAccount]);
+  }, [hydrateVerifiedAccount, setPendingRedirect]);
 
   const openAuth = useCallback(
     (mode: AuthMode = 'signin', redirectTo?: ViewRoute) => {
       setAuthError(null);
-      pendingRedirectRef.current = redirectTo || null;
+      setPendingRedirect(redirectTo || null);
       navigate({ view: 'auth', mode, redirectTo });
     },
-    [navigate]
+    [navigate, setPendingRedirect]
   );
 
   const openAccount = useCallback(() => {
@@ -468,51 +584,74 @@ export default function App() {
     navigate({ view: 'account' });
   }, [authUser, navigate, openAuth]);
 
+  const openStudio = useCallback(() => {
+    if (!authUser) {
+      openAuth('signin', { view: 'studio' });
+      return;
+    }
+    if (!authUser.emailVerified) {
+      openAuth('verify', { view: 'studio' });
+      return;
+    }
+    navigate({ view: 'studio' });
+  }, [authUser, navigate, openAuth]);
+
   const handleAuthResolved = useCallback(
     async (user: AuthUser) => {
       setAuthUser(user);
       await hydrateVerifiedAccount(user);
       const currentRoute = routeRef.current;
-      const target =
-        (currentRoute.view === 'auth' ? currentRoute.redirectTo : undefined) ||
-        pendingRedirectRef.current ||
-        (currentRoute.view === 'library' || currentRoute.view === 'account'
-          ? currentRoute
-          : { view: 'account' as const });
-      pendingRedirectRef.current = null;
-      navigate(target);
+      if (currentRoute.view === 'auth') {
+        const target = currentRoute.redirectTo || pendingRedirectRef.current || { view: 'account' as const };
+        setPendingRedirect(null);
+        navigate(target);
+      } else if (pendingRedirectRef.current) {
+        const target = pendingRedirectRef.current;
+        setPendingRedirect(null);
+        navigate(target);
+      }
     },
-    [hydrateVerifiedAccount, navigate]
+    [hydrateVerifiedAccount, navigate, setPendingRedirect]
   );
 
-  const handleGoogleSignIn = useCallback(async () => {
-    setAuthBusy(true);
-    setAuthError(null);
-    try {
-      const user = await signInWithGoogle();
-      if (user.emailVerified) {
-        await handleAuthResolved(user);
-      } else {
-        openAuth('verify', pendingRedirectRef.current || { view: 'account' });
+  const handleGoogleSignIn = useCallback(
+    async (preferRedirect = false) => {
+      setAuthBusy(true);
+      setAuthError(null);
+      if (routeRef.current.view === 'auth' && routeRef.current.redirectTo) {
+        setPendingRedirect(routeRef.current.redirectTo);
       }
-    } catch (err) {
-      const formatted = formatFirebaseAuthError(err);
-      if (formatted) {
-        setAuthError(formatted);
+      try {
+        const user = await signInWithGoogle(preferRedirect);
+        if (!user) {
+          return;
+        }
+        if (user.emailVerified) {
+          await handleAuthResolved(user);
+        } else {
+          openAuth('verify', pendingRedirectRef.current || { view: 'account' });
+        }
+      } catch (err) {
+        const formatted = formatFirebaseAuthError(err);
+        if (formatted) {
+          setAuthError(formatted);
+        }
+      } finally {
+        setAuthBusy(false);
       }
-    } finally {
-      setAuthBusy(false);
-    }
-  }, [handleAuthResolved, openAuth]);
+    },
+    [handleAuthResolved, openAuth, setPendingRedirect]
+  );
 
   const handleSignOut = useCallback(async () => {
     setAuthBusy(true);
     setAuthError(null);
+    setLibrarySyncError(null);
     try {
       await signOutUser();
-      pendingRedirectRef.current = null;
+      setPendingRedirect(null);
       const currentView = routeRef.current.view;
-      if (currentView === 'account' || currentView === 'library') {
+      if (currentView === 'account' || currentView === 'library' || currentView === 'studio') {
         navigate({ view: 'home' });
       }
     } catch (err) {
@@ -520,7 +659,7 @@ export default function App() {
     } finally {
       setAuthBusy(false);
     }
-  }, [navigate]);
+  }, [navigate, setPendingRedirect]);
 
   const likedIds = useMemo(() => new Set(likedTracks.map((t) => t.id)), [likedTracks]);
 
@@ -632,10 +771,36 @@ export default function App() {
     [authUser, navigate]
   );
 
-  // Player & Queue State
+  const handleSaveGeneratedPlaylist = useCallback(
+    (name: string, description: string, tracks: TrackItem[]) => {
+      if (!authUser || !authUser.emailVerified) {
+        openAuth(authUser ? 'verify' : 'signin', { view: 'studio' });
+        return;
+      }
+      const coverUrl =
+        tracks.find((t) => t.thumbnail)?.thumbnail || '/assets/aistudio/IMG-20261215-WA0003_a17a709e.jpg';
+      const newPl: UserPlaylist = {
+        id: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: name.trim().slice(0, 110) || 'AI Curated Playlist',
+        description: description.trim().slice(0, 280),
+        coverUrl,
+        createdAt: new Date().toISOString(),
+        tracks,
+      };
+      setUserPlaylists((prev) => [newPl, ...prev]);
+      void createPlaylistInFirestore(authUser.uid, newPl).catch((err) => {
+        console.error('Failed to save AI playlist in Firestore:', err);
+      });
+    },
+    [authUser, openAuth]
+  );
+
+  // Player & Queue State (restored across refreshes in paused state)
   const initialPrefs = useMemo(() => libraryStorage.getPrefs(), []);
-  const [queue, setQueue] = useState<TrackItem[]>([]);
-  const [queueIndex, setQueueIndex] = useState(-1);
+  const initialSession = useMemo(() => libraryStorage.getPlayerSession(), []);
+  const initialStartSecondsRef = useRef<number>(initialSession?.currentTime || 0);
+  const [queue, setQueue] = useState<TrackItem[]>(() => initialSession?.queue || []);
+  const [queueIndex, setQueueIndex] = useState(() => initialSession ? initialSession.queueIndex : -1);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isBuffering, setIsBuffering] = useState(false);
   const [volume, setVolume] = useState(initialPrefs.volume);
@@ -666,10 +831,45 @@ export default function App() {
   sleepEndOfTrackRef.current = sleepEndOfTrack;
 
   const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+  const sessionInitializedClockRef = useRef(false);
+  const lastSessionSavedAtRef = useRef(0);
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const queueIndexRef = useRef(queueIndex);
+  queueIndexRef.current = queueIndex;
+
+  useEffect(() => {
+    if (sessionInitializedClockRef.current) return;
+    sessionInitializedClockRef.current = true;
+    if (initialSession && initialSession.queue[initialSession.queueIndex]) {
+      const t = initialSession.queue[initialSession.queueIndex];
+      playbackClock.set(initialSession.currentTime, t.durationSeconds || 0);
+    }
+  }, [initialSession]);
 
   useEffect(() => {
     libraryStorage.savePrefs({ volume, shuffle, repeat });
   }, [volume, shuffle, repeat]);
+
+  useEffect(() => {
+    libraryStorage.savePlayerSession(queue, queueIndex, playbackClock.get().currentTime);
+  }, [queue, queueIndex, isPlaying]);
+
+  useEffect(() => {
+    const saveBeforeExit = () => {
+      libraryStorage.savePlayerSession(
+        queueRef.current,
+        queueIndexRef.current,
+        playbackClock.get().currentTime
+      );
+    };
+    window.addEventListener('beforeunload', saveBeforeExit);
+    window.addEventListener('pagehide', saveBeforeExit);
+    return () => {
+      window.removeEventListener('beforeunload', saveBeforeExit);
+      window.removeEventListener('pagehide', saveBeforeExit);
+    };
+  }, []);
 
   // Countdown tick for sleep timer
   useEffect(() => {
@@ -1000,6 +1200,11 @@ export default function App() {
   const handleCloseVideoFrame = useCallback(() => setShowVideo(false), []);
   const handleEngineProgress = useCallback((cur: number, dur: number) => {
     playbackClock.set(cur, dur);
+    const now = Date.now();
+    if (now - lastSessionSavedAtRef.current >= 4000) {
+      lastSessionSavedAtRef.current = now;
+      libraryStorage.savePlayerSession(queueRef.current, queueIndexRef.current, cur);
+    }
   }, []);
   const handleEnginePlaybackStateChange = useCallback((playing: boolean, buffering: boolean) => {
     setIsPlaying(playing);
@@ -1121,6 +1326,8 @@ export default function App() {
         return route.selectedMood ? route.selectedMood.title : 'Moods & Genres';
       case 'library':
         return 'Library';
+      case 'studio':
+        return 'AI Music Studio';
       case 'account':
         return 'Account';
       case 'auth':
@@ -1271,6 +1478,12 @@ export default function App() {
         robots: 'noindex, follow',
         schema: null,
       },
+      studio: {
+        title: 'AI Music Studio | Meloori',
+        description: 'Create mood-matched playlists, original lyrics, and music breakdowns with Meloori AI Studio.',
+        robots: 'noindex, nofollow',
+        schema: null,
+      },
       account: {
         title: 'Account & Profile Settings | Meloori',
         description: 'Manage your Meloori account profile, music preferences, and security settings.',
@@ -1303,7 +1516,7 @@ export default function App() {
   }, [route, pageTitle, homeData, exploreData]);
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#0B0B0E] text-[#F4F4F6]">
+    <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-[#0B0B0E] text-[#F4F4F6]">
       <div className="flex-1 min-h-0 flex">
         <Sidebar
           route={route}
@@ -1311,6 +1524,7 @@ export default function App() {
           userPlaylists={userPlaylists}
           likedCount={likedTracks.length}
           recentCount={recentTracks.length}
+          aiCreditsRemaining={userUsage ? userUsage.remainingCredits : null}
           authUser={authUser}
           authReady={authReady}
           authBusy={authBusy}
@@ -1337,8 +1551,10 @@ export default function App() {
             authUser={authUser}
             authReady={authReady}
             authBusy={authBusy}
+            aiCreditsRemaining={userUsage ? userUsage.remainingCredits : null}
             onOpenAuth={() => openAuth('signin')}
             onOpenAccount={openAccount}
+            onOpenStudio={openStudio}
             onSignOut={handleSignOut}
           />
 
@@ -1505,6 +1721,9 @@ export default function App() {
                         redirectTo={route.redirectTo}
                         authUser={authUser}
                         authBusy={authBusy}
+                        redirectChecking={redirectChecking}
+                        externalError={authError}
+                        onClearExternalError={clearAuthError}
                         onGoogleSignIn={handleGoogleSignIn}
                         onSignOut={handleSignOut}
                         onAuthResolved={handleAuthResolved}
@@ -1522,6 +1741,9 @@ export default function App() {
                           redirectTo={route}
                           authUser={authUser}
                           authBusy={authBusy}
+                          redirectChecking={redirectChecking}
+                          externalError={authError}
+                          onClearExternalError={clearAuthError}
                           onGoogleSignIn={handleGoogleSignIn}
                           onSignOut={handleSignOut}
                           onAuthResolved={handleAuthResolved}
@@ -1529,14 +1751,51 @@ export default function App() {
                         />
                       )}
 
+                    {route.view === 'studio' && (
+                      <StudioView
+                        authUser={authUser}
+                        authReady={authReady}
+                        userProfile={userProfile}
+                        usage={userUsage}
+                        history={aiHistory}
+                        currentTrack={currentTrack}
+                        isPlaying={isPlaying}
+                        likedIds={likedIds}
+                        userPlaylists={userPlaylists}
+                        onPlayTrack={playTrack}
+                        onToggleLike={toggleLike}
+                        onAddToQueue={handleAddToQueue}
+                        onAddToPlaylist={handleAddToPlaylist}
+                        onCreatePlaylistWithTrack={handleCreatePlaylistWithTrack}
+                        onSaveGeneratedPlaylist={handleSaveGeneratedPlaylist}
+                        onUsageAndHistoryUpdated={(nextUsage, nextRecord) => {
+                          setUserUsage(nextUsage);
+                          setAiHistory((prev) => [nextRecord, ...prev.filter((item) => item.id !== nextRecord.id)]);
+                        }}
+                        onHistoryDeleted={(generationId) => {
+                          setAiHistory((prev) => prev.filter((item) => item.id !== generationId));
+                        }}
+                        onOpenAuth={(mode = 'signin') => openAuth(mode, { view: 'studio' })}
+                        onNavigate={navigate}
+                      />
+                    )}
+
                     {route.view === 'account' && authReady && authUser && authUser.emailVerified && (
                       <AccountView
                         authUser={authUser}
                         profile={userProfile}
+                        usage={userUsage}
+                        aiHistoryCount={aiHistory.length}
                         likedCount={likedTracks.length}
                         playlistsCount={userPlaylists.length}
                         recentCount={recentTracks.length}
                         authBusy={authBusy}
+                        syncError={librarySyncError}
+                        onRetrySync={() => {
+                          if (authUser) {
+                            void hydrateVerifiedAccount(authUser);
+                          }
+                        }}
                         onProfileUpdated={setUserProfile}
                         onSignOut={handleSignOut}
                         onNavigate={navigate}
@@ -1602,6 +1861,7 @@ export default function App() {
         videoId={currentTrack?.id || null}
         track={currentTrack}
         isPlaying={isPlaying}
+        initialStartSeconds={initialStartSecondsRef.current}
         volume={volume}
         muted={muted}
         seekRequest={seekRequest}

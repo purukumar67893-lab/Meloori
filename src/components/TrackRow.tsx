@@ -167,7 +167,7 @@ export const TrackRow = memo(function TrackRow({
       )}
 
       {/* Actions */}
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
         <button
           type="button"
           onClick={() => onToggleLike(track)}
@@ -176,7 +176,7 @@ export const TrackRow = memo(function TrackRow({
           className={`p-2 rounded-md transition-colors ${
             isLiked
               ? 'text-[#FF4D6D]'
-              : 'text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-white'
+              : 'text-zinc-400 opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-white'
           }`}
         >
           <Heart className={`w-4 h-4 ${isLiked ? 'fill-[#FF4D6D]' : ''}`} aria-hidden="true" />
@@ -187,7 +187,7 @@ export const TrackRow = memo(function TrackRow({
           onClick={() => onAddToQueue(track)}
           title="Add to queue"
           aria-label={`Add ${track.title} to queue`}
-          className="p-2 rounded-md text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-white transition-colors"
+          className="p-2 rounded-md text-zinc-400 opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-white transition-colors"
         >
           <ListPlus className="w-4 h-4" aria-hidden="true" />
         </button>
@@ -200,7 +200,7 @@ export const TrackRow = memo(function TrackRow({
             aria-label={`Add ${track.title} to playlist`}
             aria-expanded={menuOpen}
             aria-haspopup="menu"
-            className="p-2 rounded-md text-zinc-400 opacity-0 group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-white transition-colors"
+            className="p-2 rounded-md text-zinc-400 opacity-100 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 focus-visible:opacity-100 hover:text-white transition-colors"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
           </button>

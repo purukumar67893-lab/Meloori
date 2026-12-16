@@ -33,7 +33,10 @@ interface AuthViewProps {
   redirectTo?: ViewRoute;
   authUser: AuthUser | null;
   authBusy: boolean;
-  onGoogleSignIn: () => Promise<void>;
+  redirectChecking?: boolean;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
+  onGoogleSignIn: (preferRedirect?: boolean) => Promise<void>;
   onSignOut: () => Promise<void>;
   onAuthResolved: (user: AuthUser) => Promise<void>;
   onNavigate: (route: ViewRoute) => void;
@@ -47,6 +50,9 @@ export function AuthView({
   redirectTo,
   authUser,
   authBusy,
+  redirectChecking = false,
+  externalError = null,
+  onClearExternalError,
   onGoogleSignIn,
   onSignOut,
   onAuthResolved,
@@ -85,7 +91,8 @@ export function AuthView({
   useEffect(() => {
     setError(null);
     setSuccess(null);
-  }, [mode]);
+    onClearExternalError?.();
+  }, [mode, onClearExternalError]);
 
   // Verify resetPassword or apply verifyEmail oobCode when opened via email link
   useEffect(() => {
@@ -139,14 +146,16 @@ export function AuthView({
     };
   }, [oobCode, initialMode, onAuthResolved]);
 
-  const busy = submitting || authBusy || codeChecking;
+  const busy = submitting || authBusy || codeChecking || redirectChecking;
 
   const destinationLabel =
     redirectTo?.view === 'library'
       ? 'your Music Library'
       : redirectTo?.view === 'account'
         ? 'your Account Settings'
-        : null;
+        : redirectTo?.view === 'studio'
+          ? 'AI Music Studio'
+          : null;
 
   const handleSignInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -340,14 +349,52 @@ export function AuthView({
             </p>
           </div>
 
+          {redirectChecking && (
+            <div
+              role="status"
+              className="rounded-xl bg-white/[0.04] border border-white/[0.09] p-3.5 flex items-center gap-3 text-xs text-zinc-200"
+            >
+              <Loader2 className="w-4 h-4 animate-spin text-[#FF4D6D] shrink-0" aria-hidden="true" />
+              <span>Completing Google sign-in... Please wait a moment.</span>
+            </div>
+          )}
+
           {/* Alerts */}
-          {error && (
+          {(error || externalError) && (
             <div
               role="alert"
-              className="rounded-xl bg-red-500/10 border border-red-500/30 p-3.5 flex items-start gap-2.5 text-xs text-red-100"
+              className="rounded-xl bg-red-500/10 border border-red-500/30 p-3.5 space-y-2.5 text-xs text-red-100"
             >
-              <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{error}</span>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{error || externalError}</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError(null);
+                    onClearExternalError?.();
+                    void onGoogleSignIn(false);
+                  }}
+                  className="flex-1 min-w-[140px] h-9 rounded-lg bg-white text-black hover:bg-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  Retry Google Sign-In
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError(null);
+                    onClearExternalError?.();
+                    void onGoogleSignIn(true);
+                  }}
+                  className="flex-1 min-w-[140px] h-9 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-white text-xs font-medium transition-colors cursor-pointer"
+                >
+                  Use Redirect Sign-In
+                </button>
+              </div>
             </div>
           )}
 
@@ -393,35 +440,51 @@ export function AuthView({
                 </button>
               </div>
 
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setError(null);
-                  void onGoogleSignIn();
-                }}
-                className="w-full h-10 px-4 rounded-lg bg-[#1C1C24] hover:bg-[#24242F] border border-white/[0.1] text-sm font-medium text-white flex items-center justify-center gap-2.5 disabled:opacity-60 transition-colors cursor-pointer"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M12 5c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.09 14.97 0 12 0 7.31 0 3.26 2.69 1.29 6.61l3.66 2.84C5.81 6.86 8.65 5 12 5z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58l3.71 2.88c2.17-2 3.71-4.95 3.71-8.7z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M4.95 14.55A7.1 7.1 0 0 1 4.58 12c0-.89.16-1.75.37-2.55L1.29 6.61A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.29 5.39l3.66-2.84z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.71-2.88c-1.08.72-2.45 1.15-4.22 1.15-3.35 0-6.19-1.86-7.05-4.45l-3.66 2.84C3.26 21.31 7.31 24 12 24z"
-                  />
-                </svg>
-                <span>{authBusy ? 'Connecting to Google...' : 'Continue with Google'}</span>
-              </button>
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError(null);
+                    onClearExternalError?.();
+                    void onGoogleSignIn(false);
+                  }}
+                  className="w-full h-10 px-4 rounded-lg bg-[#1C1C24] hover:bg-[#24242F] border border-white/[0.1] text-sm font-medium text-white flex items-center justify-center gap-2.5 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#EA4335"
+                      d="M12 5c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 1.09 14.97 0 12 0 7.31 0 3.26 2.69 1.29 6.61l3.66 2.84C5.81 6.86 8.65 5 12 5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58l3.71 2.88c2.17-2 3.71-4.95 3.71-8.7z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M4.95 14.55A7.1 7.1 0 0 1 4.58 12c0-.89.16-1.75.37-2.55L1.29 6.61A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.29 5.39l3.66-2.84z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.71-2.88c-1.08.72-2.45 1.15-4.22 1.15-3.35 0-6.19-1.86-7.05-4.45l-3.66 2.84C3.26 21.31 7.31 24 12 24z"
+                    />
+                  </svg>
+                  <span>{authBusy || redirectChecking ? 'Connecting to Google...' : 'Continue with Google'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError(null);
+                    onClearExternalError?.();
+                    void onGoogleSignIn(true);
+                  }}
+                  className="w-full text-[11px] text-zinc-400 hover:text-zinc-200 py-1 transition-colors cursor-pointer"
+                >
+                  Trouble with Google popup on mobile? Sign in with page redirect instead
+                </button>
+              </div>
 
               <div className="relative flex items-center py-1">
                 <div className="flex-1 border-t border-white/[0.08]" />

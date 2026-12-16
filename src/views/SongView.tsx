@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Heart, ListPlus, Play } from 'lucide-react';
+import { Check, Heart, ListPlus, Play, Share2 } from 'lucide-react';
 import { ytMusicApi } from '../lib/api';
 import { applyClientSeo, buildMusicRecordingGraph } from '../lib/seo';
 import type { LyricsResponse, SongDetailResponse, TrackItem, UserPlaylist, ViewRoute } from '../types/music';
@@ -37,6 +37,7 @@ export function SongView({
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [copiedShare, setCopiedShare] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -225,6 +226,38 @@ export function SongView({
             >
               <Heart aria-hidden="true" className={`w-4 h-4 ${liked ? 'fill-[#FF4D6D]' : ''}`} />
               <span>{liked ? 'Liked' : 'Like'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const shareUrl = `${window.location.origin}/song/${encodeURIComponent(track.id)}`;
+                const artistText = track.artists.map((a) => a.name).filter(Boolean).join(', ');
+                if (navigator.share) {
+                  void navigator
+                    .share({
+                      title: `${track.title}${artistText ? ` - ${artistText}` : ''} | Meloori`,
+                      text: `Listen to ${track.title} on Meloori`,
+                      url: shareUrl,
+                    })
+                    .catch(() => {
+                      // Ignore user-cancelled share sheet
+                    });
+                } else if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(shareUrl).then(() => {
+                    setCopiedShare(true);
+                    window.setTimeout(() => setCopiedShare(false), 2200);
+                  });
+                }
+              }}
+              aria-label="Share song link"
+              className="h-10 px-4 rounded-lg bg-[#141418] border border-white/[0.08] text-sm font-medium text-zinc-200 hover:text-white inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            >
+              {copiedShare ? (
+                <Check aria-hidden="true" className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <Share2 aria-hidden="true" className="w-4 h-4" />
+              )}
+              <span>{copiedShare ? 'Link Copied' : 'Share'}</span>
             </button>
           </div>
         </div>

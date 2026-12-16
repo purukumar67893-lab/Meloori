@@ -6,6 +6,7 @@ import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   reauthenticateWithCredential,
@@ -14,6 +15,7 @@ import {
   setPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
@@ -31,14 +33,23 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { TrackItem, UserPlaylist, UserProfileData } from '../types/music';
+import type {
+  AiGenerationMode,
+  AiGenerationRecord,
+  TrackItem,
+  UserPlaylist,
+  UserProfileData,
+  UserUsageData,
+} from '../types/music';
 
 export type AuthUser = User;
 
@@ -129,18 +140,21 @@ export function formatFirebaseAuthError(error: unknown): string | null {
       ? String((error as { code?: string }).code || '')
       : '';
 
-  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+  if (code === 'auth/cancelled-popup-request') {
     return null;
+  }
+  if (code === 'auth/popup-closed-by-user') {
+    return 'Google sign-in window was closed before completing. Please try again.';
   }
   if (code === 'auth/popup-blocked') {
     return 'Sign-in popup was blocked by your browser. Please allow popups for Meloori and try again.';
   }
   if (code === 'auth/unauthorized-domain') {
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-    return `Domain "${host}" is not authorized in Firebase Authentication. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+    return `Domain "${host}" is not authorized in Firebase Authentication yet. Add "${host}" in Firebase Console → Authentication → Settings → Authorized domains.`;
   }
   if (code === 'auth/operation-not-allowed') {
-    return 'This sign-in method is not enabled in Firebase Authentication yet. Enable it in Firebase Console → Authentication → Sign-in method.';
+    return 'Email & password sign-in is not enabled in Firebase Authentication yet. Use Continue with Google, or enable Email/Password in Firebase Console → Authentication → Sign-in method.';
   }
   if (
     code === 'auth/invalid-credential' ||
@@ -212,9 +226,48 @@ export async function signInWithEmail(email: string, password: string): Promise<
   return cred.user;
 }
 
-export async function signInWithGoogle(): Promise<User> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  return cred.user;
+function isEmbeddedInAppBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return /FBAN|FBAV|Instagram|Line\/|MicroMessenger|WhatsApp|Snapchat|Twitter|;\s*wv\b/i.test(ua);
+}
+
+export async function signInWithGoogle(preferRedirect = false): Promise<User | null> {
+  if (preferRedirect || isEmbeddedInAppBrowser()) {
+    await signInWithRedirect(auth, googleProvider);
+    return null;
+  }
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    return cred.user;
+  } catch (error) {
+    const code =
+      typeof error === 'object' && error !== null && 'code' in error
+        ? String((error as { code?: string }).code || '')
+        : '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  if (!auth.currentUser) return null;
+  try {
+    return await auth.currentUser.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
+export async function checkGoogleRedirectResult(): Promise<User | null> {
+  const res = await getRedirectResult(auth);
+  return res?.user ?? null;
 }
 
 export async function signOutUser(): Promise<void> {
@@ -714,5 +767,339 @@ export async function deletePlaylistInFirestore(uid: string, playlistId: string)
     await deleteDoc(doc(db, 'user_profiles', uid, 'playlists', playlistId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, plPath);
+  }
+}
+
+export const DAILY_AI_CREDIT_LIMIT = 15;
+
+function formatPeriodKeyInTimezone(ms: number, timezone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date(ms));
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) {
+      return `${y}-${m}-${d}`;
+    }
+  } catch {
+    // Fall back to UTC below
+  }
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+export function computeUsagePeriodWindow(preferredTimezone?: string): {
+  timezone: string;
+  periodKey: string;
+  nextResetAtMs: number;
+} {
+  const timezone = getSafeTimezone(preferredTimezone);
+  const now = Date.now();
+  const periodKey = formatPeriodKeyInTimezone(now, timezone);
+
+  // Locate next local midnight cleanly in 15-minute increments then refine to nearest minute
+  let probe = now + 60 * 1000;
+  const maxProbe = now + 26 * 60 * 60 * 1000;
+  while (probe < maxProbe && formatPeriodKeyInTimezone(probe, timezone) === periodKey) {
+    probe += 15 * 60 * 1000;
+  }
+  while (probe - 60 * 1000 > now && formatPeriodKeyInTimezone(probe - 60 * 1000, timezone) !== periodKey) {
+    probe -= 60 * 1000;
+  }
+
+  // Clamp strictly inside Firestore rule bounds: (request.time.toMillis(), request.time.toMillis() + 90_000_000]
+  const minSafe = now + 60 * 1000;
+  const maxSafe = now + 88_000_000;
+  const nextResetAtMs = Math.max(minSafe, Math.min(maxSafe, Math.round(probe)));
+
+  return { timezone, periodKey, nextResetAtMs };
+}
+
+function normalizeUserUsage(uid: string, raw: Record<string, unknown>): UserUsageData {
+  const dailyLimit = DAILY_AI_CREDIT_LIMIT;
+  const usedRaw = typeof raw.usedCredits === 'number' ? raw.usedCredits : 0;
+  const usedCredits = Math.max(0, Math.min(dailyLimit, Math.floor(usedRaw)));
+  const periodKey =
+    typeof raw.periodKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.periodKey)
+      ? raw.periodKey
+      : formatPeriodKeyInTimezone(Date.now(), 'UTC');
+  const timezone = getSafeTimezone(typeof raw.timezone === 'string' ? raw.timezone : undefined);
+  const nextResetAtMs =
+    typeof raw.nextResetAtMs === 'number' && Number.isFinite(raw.nextResetAtMs)
+      ? raw.nextResetAtMs
+      : computeUsagePeriodWindow(timezone).nextResetAtMs;
+  const totalLifetimeGenerations =
+    typeof raw.totalLifetimeGenerations === 'number' && raw.totalLifetimeGenerations >= 0
+      ? Math.floor(raw.totalLifetimeGenerations)
+      : usedCredits;
+
+  return {
+    uid,
+    dailyLimit,
+    usedCredits,
+    remainingCredits: Math.max(0, dailyLimit - usedCredits),
+    periodKey,
+    timezone,
+    nextResetAtMs,
+    totalLifetimeGenerations,
+    lastResetAt: timestampToIso(raw.lastResetAt),
+    createdAt: timestampToIso(raw.createdAt),
+    updatedAt: timestampToIso(raw.updatedAt),
+  };
+}
+
+export async function syncUserUsage(uid: string, preferredTimezone?: string): Promise<UserUsageData | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified || !isValidFirestoreId(uid)) {
+    return null;
+  }
+
+  const usagePath = `user_usage/${uid}`;
+  const usageRef = doc(db, 'user_usage', uid);
+  const win = computeUsagePeriodWindow(preferredTimezone);
+
+  try {
+    const snap = await getDoc(usageRef);
+    if (!snap.exists()) {
+      await setDoc(usageRef, {
+        uid,
+        dailyLimit: DAILY_AI_CREDIT_LIMIT,
+        usedCredits: 0,
+        periodKey: win.periodKey,
+        timezone: win.timezone,
+        nextResetAtMs: win.nextResetAtMs,
+        totalLifetimeGenerations: 0,
+        lastResetAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        uid,
+        dailyLimit: DAILY_AI_CREDIT_LIMIT,
+        usedCredits: 0,
+        remainingCredits: DAILY_AI_CREDIT_LIMIT,
+        periodKey: win.periodKey,
+        timezone: win.timezone,
+        nextResetAtMs: win.nextResetAtMs,
+        totalLifetimeGenerations: 0,
+      };
+    }
+
+    const existing = snap.data();
+    const existingResetMs =
+      typeof existing.nextResetAtMs === 'number' ? existing.nextResetAtMs : 0;
+    const existingPeriod = typeof existing.periodKey === 'string' ? existing.periodKey : '';
+    const existingTotal =
+      typeof existing.totalLifetimeGenerations === 'number' ? existing.totalLifetimeGenerations : 0;
+
+    if (Date.now() >= existingResetMs + 5000 && win.periodKey !== existingPeriod) {
+      await updateDoc(usageRef, {
+        usedCredits: 0,
+        periodKey: win.periodKey,
+        timezone: win.timezone,
+        nextResetAtMs: win.nextResetAtMs,
+        totalLifetimeGenerations: existingTotal,
+        lastResetAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return {
+        uid,
+        dailyLimit: DAILY_AI_CREDIT_LIMIT,
+        usedCredits: 0,
+        remainingCredits: DAILY_AI_CREDIT_LIMIT,
+        periodKey: win.periodKey,
+        timezone: win.timezone,
+        nextResetAtMs: win.nextResetAtMs,
+        totalLifetimeGenerations: existingTotal,
+        createdAt: timestampToIso(existing.createdAt),
+        lastResetAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+    }
+
+    return normalizeUserUsage(uid, existing);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, usagePath);
+  }
+}
+
+export async function commitSuccessfulAiGeneration(params: {
+  uid: string;
+  mode: AiGenerationMode;
+  prompt: string;
+  title: string;
+  content: string;
+  timezone?: string;
+}): Promise<{ usage: UserUsageData; generation: AiGenerationRecord }> {
+  const { uid, mode, prompt, title, content, timezone } = params;
+  if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified || !isValidFirestoreId(uid)) {
+    throw new Error('Please sign in with a verified Meloori account to use AI Music Studio.');
+  }
+
+  const cleanPrompt = prompt.trim().slice(0, 500) || 'Custom music prompt';
+  const cleanTitle = title.trim().slice(0, 160) || 'Meloori AI Studio Creation';
+  const cleanContent = content.trim().slice(0, 10000) || 'Generated output';
+  const genId = `gen_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  const usageRef = doc(db, 'user_usage', uid);
+  const genRef = doc(db, 'ai_generations', genId);
+  const win = computeUsagePeriodWindow(timezone);
+
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      const usageSnap = await tx.get(usageRef);
+      let nextUsed = 1;
+      let nextTotal = 1;
+      let activePeriod = win.periodKey;
+      let activeTz = win.timezone;
+      let activeResetMs = win.nextResetAtMs;
+      let existingCreatedAt: string | undefined;
+
+      if (!usageSnap.exists()) {
+        tx.set(usageRef, {
+          uid,
+          dailyLimit: DAILY_AI_CREDIT_LIMIT,
+          usedCredits: 1,
+          periodKey: activePeriod,
+          timezone: activeTz,
+          nextResetAtMs: activeResetMs,
+          totalLifetimeGenerations: 1,
+          lastResetAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const existing = usageSnap.data();
+        const existingUsed = typeof existing.usedCredits === 'number' ? existing.usedCredits : 0;
+        const existingTotal =
+          typeof existing.totalLifetimeGenerations === 'number' ? existing.totalLifetimeGenerations : existingUsed;
+        const existingResetMs =
+          typeof existing.nextResetAtMs === 'number' ? existing.nextResetAtMs : 0;
+        const existingPeriod = typeof existing.periodKey === 'string' ? existing.periodKey : '';
+        existingCreatedAt = timestampToIso(existing.createdAt);
+
+        if (Date.now() >= existingResetMs + 5000 && win.periodKey !== existingPeriod) {
+          nextUsed = 1;
+          nextTotal = existingTotal + 1;
+          tx.update(usageRef, {
+            usedCredits: nextUsed,
+            periodKey: activePeriod,
+            timezone: activeTz,
+            nextResetAtMs: activeResetMs,
+            totalLifetimeGenerations: nextTotal,
+            lastResetAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          if (existingUsed >= DAILY_AI_CREDIT_LIMIT) {
+            throw new Error('Daily limit of 15 AI credits reached. Your credits reset at midnight.');
+          }
+          nextUsed = existingUsed + 1;
+          nextTotal = existingTotal + 1;
+          activePeriod = existingPeriod || win.periodKey;
+          activeTz = typeof existing.timezone === 'string' ? existing.timezone : win.timezone;
+          activeResetMs = existingResetMs || win.nextResetAtMs;
+          tx.update(usageRef, {
+            usedCredits: nextUsed,
+            totalLifetimeGenerations: nextTotal,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      tx.set(genRef, {
+        id: genId,
+        uid,
+        mode,
+        prompt: cleanPrompt,
+        title: cleanTitle,
+        content: cleanContent,
+        periodKey: activePeriod,
+        createdAt: serverTimestamp(),
+      });
+
+      const usage: UserUsageData = {
+        uid,
+        dailyLimit: DAILY_AI_CREDIT_LIMIT,
+        usedCredits: nextUsed,
+        remainingCredits: Math.max(0, DAILY_AI_CREDIT_LIMIT - nextUsed),
+        periodKey: activePeriod,
+        timezone: activeTz,
+        nextResetAtMs: activeResetMs,
+        totalLifetimeGenerations: nextTotal,
+        createdAt: existingCreatedAt,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const generation: AiGenerationRecord = {
+        id: genId,
+        uid,
+        mode,
+        prompt: cleanPrompt,
+        title: cleanTitle,
+        content: cleanContent,
+        periodKey: activePeriod,
+        createdAt: new Date().toISOString(),
+      };
+
+      return { usage, generation };
+    });
+
+    return result;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('Daily limit of 15 AI credits')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `user_usage/${uid}`);
+  }
+}
+
+export async function loadAiGenerationsHistory(uid: string): Promise<AiGenerationRecord[]> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified || !isValidFirestoreId(uid)) {
+    return [];
+  }
+
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'ai_generations'), where('uid', '==', uid), limit(50))
+    );
+
+    const records: AiGenerationRecord[] = snap.docs
+      .map((d) => {
+        const raw = d.data();
+        const mode =
+          raw.mode === 'playlist' || raw.mode === 'lyrics' || raw.mode === 'insight'
+            ? raw.mode
+            : 'playlist';
+        return {
+          id: typeof raw.id === 'string' ? raw.id : d.id,
+          uid: typeof raw.uid === 'string' ? raw.uid : uid,
+          mode,
+          prompt: typeof raw.prompt === 'string' ? raw.prompt : '',
+          title: typeof raw.title === 'string' ? raw.title : 'AI Studio Creation',
+          content: typeof raw.content === 'string' ? raw.content : '',
+          periodKey: typeof raw.periodKey === 'string' ? raw.periodKey : '',
+          createdAt: timestampToIso(raw.createdAt) || new Date(0).toISOString(),
+        };
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    return records;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'ai_generations');
+  }
+}
+
+export async function deleteAiGeneration(uid: string, generationId: string): Promise<void> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid || !auth.currentUser.emailVerified) return;
+  if (!isValidFirestoreId(uid) || !isValidFirestoreId(generationId)) return;
+
+  try {
+    await deleteDoc(doc(db, 'ai_generations', generationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `ai_generations/${generationId}`);
   }
 }

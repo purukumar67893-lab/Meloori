@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://sonora-8547.ai.studio/sitemap.xml
+Sitemap: https://meloori.vercel.app/sitemap.xml

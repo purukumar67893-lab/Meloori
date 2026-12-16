@@ -11,11 +11,13 @@
   },
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/__/auth/(.*)", "destination": "https://xenodochial-sandbox-1zbz0.firebaseapp.com/__/auth/$1" },
+    { "source": "/__/firebase/(.*)", "destination": "https://xenodochial-sandbox-1zbz0.firebaseapp.com/__/firebase/$1" },
     { "source": "/sitemap_index.xml", "destination": "/api/index" },
     { "source": "/sitemap.txt", "destination": "/api/index" },
     { "source": "/favicon.ico", "destination": "/api/index" },
     {
-      "source": "/((?!api/|_vercel/|assets/|favicon\\.svg|favicon\\.ico|llms\\.txt|\\.well-known/|robots\\.txt|sitemap\\.xml|sitemap_index\\.xml|sitemap\\.txt).*)",
+      "source": "/((?!api/|__/|_vercel/|assets/|favicon\\.svg|favicon\\.ico|llms\\.txt|\\.well-known/|robots\\.txt|sitemap\\.xml|sitemap_index\\.xml|sitemap\\.txt).*)",
       "destination": "/index.html"
     }
   ],

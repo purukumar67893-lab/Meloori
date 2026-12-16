@@ -10,6 +10,7 @@ import {
   LogOut,
   Plus,
   Radio,
+  Sparkles,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ interface SidebarProps {
   userPlaylists: UserPlaylist[];
   likedCount: number;
   recentCount: number;
+  aiCreditsRemaining?: number | null;
   authUser: AuthUser | null;
   authReady: boolean;
   authBusy: boolean;
@@ -39,6 +41,7 @@ export const Sidebar = memo(function Sidebar({
   userPlaylists,
   likedCount,
   recentCount,
+  aiCreditsRemaining = null,
   authUser,
   authReady,
   authBusy,
@@ -64,6 +67,7 @@ export const Sidebar = memo(function Sidebar({
     { id: 'songs', href: '/songs', label: 'Songs', icon: TrendingUp },
     { id: 'artists', href: '/artists', label: 'Artists', icon: Radio },
     { id: 'library', href: '/library', label: 'Library', icon: Library },
+    { id: 'studio', href: '/studio', label: 'AI Studio', icon: Sparkles },
   ];
 
   const handleNav = (nextRoute: ViewRoute) => {
@@ -146,7 +150,12 @@ export const Sidebar = memo(function Sidebar({
                 strokeWidth={1.8}
                 aria-hidden="true"
               />
-              <span className="truncate">{item.label}</span>
+              <span className="truncate flex-1">{item.label}</span>
+              {item.id === 'studio' && authUser?.emailVerified && typeof aiCreditsRemaining === 'number' && (
+                <span className="font-mono text-[11px] tabular-nums text-[#FF4D6D] shrink-0">
+                  {aiCreditsRemaining}/15
+                </span>
+              )}
             </a>
           );
         })}

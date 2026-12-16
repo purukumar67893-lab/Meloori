@@ -18,6 +18,7 @@ interface YouTubeAudioEngineProps {
   videoId: string | null;
   track: TrackItem | null;
   isPlaying: boolean;
+  initialStartSeconds?: number;
   volume: number;
   muted: boolean;
   seekRequest: { seconds: number; nonce: number } | null;
@@ -56,6 +57,7 @@ export const YouTubeAudioEngine = memo(
       videoId,
       track,
       isPlaying,
+      initialStartSeconds = 0,
       volume,
       muted,
       seekRequest,
@@ -76,26 +78,38 @@ export const YouTubeAudioEngine = memo(
     const audioRef = useRef<HTMLAudioElement>(null);
     const iframeRef = useRef<HTMLIFrameElement>(null);
 
-    const html5FailedIdsRef = useRef<Set<string>>(new Set());
+    const html5FailedUntilRef = useRef<Map<string, number>>(new Map());
     const html5RetryIdsRef = useRef<Set<string>>(new Set());
+    const stalledRecoveryTimerRef = useRef<number | null>(null);
     const activeVideoIdRef = useRef<string | null>(videoId);
     const loadedAudioVideoIdRef = useRef<string | null>(null);
     const intentionalAudioPauseRef = useRef(false);
-    const pendingSeekRef = useRef<number | null>(null);
-    const lastAudioTimeRef = useRef(0);
-    const lastIframeTimeRef = useRef(0);
+    const switchingSrcRef = useRef(false);
+    const pendingSeekRef = useRef<number | null>(initialStartSeconds > 0 ? initialStartSeconds : null);
+    const lastAudioTimeRef = useRef(initialStartSeconds > 0 ? initialStartSeconds : 0);
+    const lastIframeTimeRef = useRef(initialStartSeconds > 0 ? initialStartSeconds : 0);
     const lastIframeDurationRef = useRef(0);
     const lastPositionSyncAtRef = useRef(0);
     const prevShowVideoRef = useRef(showVideoFrame);
 
     const playerReadyRef = useRef(false);
     const playerStateRef = useRef<number>(-1);
-    const iframeStartSecondsRef = useRef<number>(0);
+    const iframeStartSecondsRef = useRef<number>(Math.max(0, Math.floor(initialStartSeconds)));
     const initialAutoplayRef = useRef<number>(isPlaying ? 1 : 0);
+
+    const isHtml5TemporarilyBlocked = useCallback((id: string): boolean => {
+      const until = html5FailedUntilRef.current.get(id);
+      if (!until) return false;
+      if (Date.now() > until) {
+        html5FailedUntilRef.current.delete(id);
+        return false;
+      }
+      return true;
+    }, []);
 
     const shouldPreferIframe = (id: string | null, videoOpen: boolean): boolean => {
       if (!id) return false;
-      return videoOpen || html5FailedIdsRef.current.has(id);
+      return videoOpen || isHtml5TemporarilyBlocked(id);
     };
 
     const [engineMode, setEngineMode] = useState<'html5' | 'iframe'>(() =>
@@ -103,6 +117,27 @@ export const YouTubeAudioEngine = memo(
     );
     const engineModeRef = useRef<'html5' | 'iframe'>(engineMode);
     engineModeRef.current = engineMode;
+
+    const ensureAudioSessionPlayback = useCallback(() => {
+      if (typeof navigator === 'undefined') return;
+      try {
+        const navWithAudio = navigator as unknown as {
+          audioSession?: { type?: string };
+        };
+        if (navWithAudio.audioSession && navWithAudio.audioSession.type !== 'playback') {
+          navWithAudio.audioSession.type = 'playback';
+        }
+      } catch {
+        // Ignore on browsers without navigator.audioSession
+      }
+    }, []);
+
+    const clearStalledRecovery = useCallback(() => {
+      if (stalledRecoveryTimerRef.current !== null) {
+        window.clearTimeout(stalledRecoveryTimerRef.current);
+        stalledRecoveryTimerRef.current = null;
+      }
+    }, []);
 
     const callbacksRef = useRef({
       onProgress,
@@ -138,15 +173,37 @@ export const YouTubeAudioEngine = memo(
       }
     }, []);
 
+    const sendCommand = useCallback((func: string, args: unknown[] = []) => {
+      const win = iframeRef.current?.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage(
+          JSON.stringify({
+            event: 'command',
+            func,
+            args,
+          }),
+          '*'
+        );
+      } catch {
+        // Ignore cross-origin postMessage errors during frame transitions
+      }
+    }, []);
+
     // Imperative controller for synchronous user-gesture playback (iOS Safari / Android Chrome)
     const startHtml5Track = useCallback(
       (nextId: string, startSeconds = 0, trackHint?: TrackItem | null) => {
         const audio = audioRef.current;
         if (!audio || !nextId) return;
-        if (desiredRef.current.showVideoFrame || html5FailedIdsRef.current.has(nextId)) {
+        if (desiredRef.current.showVideoFrame || isHtml5TemporarilyBlocked(nextId)) {
           return;
         }
 
+        ensureAudioSessionPlayback();
+        clearStalledRecovery();
+        if (playerReadyRef.current) {
+          sendCommand('pauseVideo');
+        }
         activeVideoIdRef.current = nextId;
         engineModeRef.current = 'html5';
         setEngineMode('html5');
@@ -154,6 +211,8 @@ export const YouTubeAudioEngine = memo(
         if (loadedAudioVideoIdRef.current !== nextId) {
           // Do not call audio.pause() or audio.load() before assigning audio.src:
           // pausing between tracks releases OS Audio Focus / MediaSession while backgrounded.
+          // Flag switchingSrcRef so the browser's resource-selection pause event does not drop isPlaying.
+          switchingSrcRef.current = true;
           html5RetryIdsRef.current.delete(nextId);
           loadedAudioVideoIdRef.current = nextId;
           lastAudioTimeRef.current = startSeconds > 0 ? startSeconds : 0;
@@ -178,25 +237,8 @@ export const YouTubeAudioEngine = memo(
           });
         }
       },
-      []
+      [clearStalledRecovery, ensureAudioSessionPlayback, isHtml5TemporarilyBlocked, sendCommand]
     );
-
-    const sendCommand = useCallback((func: string, args: unknown[] = []) => {
-      const win = iframeRef.current?.contentWindow;
-      if (!win) return;
-      try {
-        win.postMessage(
-          JSON.stringify({
-            event: 'command',
-            func,
-            args,
-          }),
-          '*'
-        );
-      } catch {
-        // Ignore cross-origin postMessage errors during frame transitions
-      }
-    }, []);
 
     const registerListener = useCallback(() => {
       const win = iframeRef.current?.contentWindow;
@@ -247,6 +289,10 @@ export const YouTubeAudioEngine = memo(
           if (engineModeRef.current === 'html5' && audioRef.current) {
             const audio = audioRef.current;
             if (shouldPlay) {
+              ensureAudioSessionPlayback();
+              if (playerReadyRef.current) {
+                sendCommand('pauseVideo');
+              }
               if (loadedAudioVideoIdRef.current !== currentId) {
                 startHtml5Track(currentId, lastAudioTimeRef.current);
                 return;
@@ -262,6 +308,7 @@ export const YouTubeAudioEngine = memo(
                 });
               }
             } else {
+              switchingSrcRef.current = false;
               audio.pause();
             }
             return;
@@ -302,6 +349,13 @@ export const YouTubeAudioEngine = memo(
       [startHtml5Track, sendCommand, syncMediaPosition]
     );
 
+    useEffect(() => {
+      ensureAudioSessionPlayback();
+      return () => {
+        clearStalledRecovery();
+      };
+    }, [clearStalledRecovery, ensureAudioSessionPlayback]);
+
     // Media Session metadata sync (updates only when track metadata changes)
     useEffect(() => {
       updateMediaSessionMetadata(track);
@@ -329,6 +383,7 @@ export const YouTubeAudioEngine = memo(
         },
         onPause: () => {
           if (engineModeRef.current === 'html5' && audioRef.current) {
+            switchingSrcRef.current = false;
             audioRef.current.pause();
           } else if (engineModeRef.current === 'iframe' && playerReadyRef.current) {
             sendCommand('pauseVideo');
@@ -385,6 +440,7 @@ export const YouTubeAudioEngine = memo(
       prevShowVideoRef.current = showVideoFrame;
 
       if (!videoId) {
+        clearStalledRecovery();
         activeVideoIdRef.current = null;
         if (loadedAudioVideoIdRef.current && audioRef.current) {
           intentionalAudioPauseRef.current = true;
@@ -401,15 +457,23 @@ export const YouTubeAudioEngine = memo(
       }
 
       const trackChanged = activeVideoIdRef.current !== videoId;
-      if (trackChanged) {
+      const initialLoadUnmountedAudio =
+        loadedAudioVideoIdRef.current !== videoId && engineModeRef.current === 'html5' && !showVideoFrame;
+
+      if (trackChanged || initialLoadUnmountedAudio) {
+        clearStalledRecovery();
         activeVideoIdRef.current = videoId;
         html5RetryIdsRef.current.delete(videoId);
         playerReadyRef.current = false;
         playerStateRef.current = -1;
-        lastAudioTimeRef.current = 0;
-        lastIframeTimeRef.current = 0;
+        const preserveInitialSeek = !trackChanged && pendingSeekRef.current !== null && pendingSeekRef.current > 0;
+        if (!preserveInitialSeek) {
+          lastAudioTimeRef.current = 0;
+          lastIframeTimeRef.current = 0;
+          iframeStartSecondsRef.current = 0;
+          pendingSeekRef.current = null;
+        }
         lastIframeDurationRef.current = 0;
-        iframeStartSecondsRef.current = 0;
         initialAutoplayRef.current = desiredRef.current.isPlaying ? 1 : 0;
 
         const nextMode = shouldPreferIframe(videoId, showVideoFrame) ? 'iframe' : 'html5';
@@ -417,10 +481,11 @@ export const YouTubeAudioEngine = memo(
         setEngineMode(nextMode);
 
         if (nextMode === 'html5') {
+          ensureAudioSessionPlayback();
           if (loadedAudioVideoIdRef.current !== videoId && audioRef.current) {
             // Keep existing audio session continuous across track switches in background
+            switchingSrcRef.current = true;
             loadedAudioVideoIdRef.current = videoId;
-            pendingSeekRef.current = null;
             audioRef.current.volume = Math.max(0, Math.min(1, desiredRef.current.volume / 100));
             audioRef.current.muted = desiredRef.current.muted;
             audioRef.current.src = buildStreamUrl(videoId, desiredRef.current.track);
@@ -446,6 +511,7 @@ export const YouTubeAudioEngine = memo(
       // Same track, user toggled video frame on/off
       if (showVideoFrame !== prevShowVideo) {
         if (showVideoFrame) {
+          clearStalledRecovery();
           const cur = Math.floor(audioRef.current?.currentTime || lastAudioTimeRef.current || 0);
           iframeStartSecondsRef.current = cur;
           initialAutoplayRef.current = desiredRef.current.isPlaying ? 1 : 0;
@@ -457,8 +523,11 @@ export const YouTubeAudioEngine = memo(
           playerStateRef.current = -1;
           engineModeRef.current = 'iframe';
           setEngineMode('iframe');
-        } else if (!html5FailedIdsRef.current.has(videoId)) {
+        } else if (!isHtml5TemporarilyBlocked(videoId)) {
           const resumeAt = Math.max(0, lastIframeTimeRef.current || lastAudioTimeRef.current || 0);
+          if (playerReadyRef.current) {
+            sendCommand('pauseVideo');
+          }
           engineModeRef.current = 'html5';
           setEngineMode('html5');
           const audio = audioRef.current;
@@ -478,7 +547,7 @@ export const YouTubeAudioEngine = memo(
           }
         }
       }
-    }, [videoId, showVideoFrame, startHtml5Track]);
+    }, [videoId, showVideoFrame, startHtml5Track, sendCommand, clearStalledRecovery, ensureAudioSessionPlayback, isHtml5TemporarilyBlocked]);
 
     // Sync play / pause when state updates outside direct gesture
     useEffect(() => {
@@ -699,6 +768,7 @@ export const YouTubeAudioEngine = memo(
           ref={audioRef}
           preload="auto"
           playsInline
+          webkit-playsinline="true"
           x-webkit-airplay="allow"
           aria-hidden="true"
           className="sr-only"
@@ -752,12 +822,15 @@ export const YouTubeAudioEngine = memo(
             if (engineModeRef.current !== 'html5' || !activeVideoIdRef.current) return;
             const audio = e.currentTarget;
             if (!audio.paused) {
+              switchingSrcRef.current = false;
               callbacksRef.current.onPlaybackStateChange(true, false);
             }
           }}
           onPlaying={(e) => {
             if (engineModeRef.current !== 'html5' || !activeVideoIdRef.current) return;
+            clearStalledRecovery();
             intentionalAudioPauseRef.current = false;
+            switchingSrcRef.current = false;
             html5RetryIdsRef.current.delete(activeVideoIdRef.current);
             const audio = e.currentTarget;
             const dur =
@@ -774,13 +847,37 @@ export const YouTubeAudioEngine = memo(
             callbacksRef.current.onPlaybackStateChange(desiredRef.current.isPlaying, true);
           }}
           onStalled={() => {
-            if (engineModeRef.current !== 'html5' || !activeVideoIdRef.current) return;
-            if (!audioRef.current?.paused) {
-              callbacksRef.current.onPlaybackStateChange(desiredRef.current.isPlaying, true);
+            const currentId = activeVideoIdRef.current;
+            if (engineModeRef.current !== 'html5' || !currentId) return;
+            if (desiredRef.current.isPlaying) {
+              callbacksRef.current.onPlaybackStateChange(true, true);
+              clearStalledRecovery();
+              stalledRecoveryTimerRef.current = window.setTimeout(() => {
+                const audio = audioRef.current;
+                if (
+                  !audio ||
+                  engineModeRef.current !== 'html5' ||
+                  activeVideoIdRef.current !== currentId ||
+                  !desiredRef.current.isPlaying
+                ) {
+                  return;
+                }
+                if (audio.readyState < 3) {
+                  const resumeAt = Math.floor(audio.currentTime || lastAudioTimeRef.current || 0);
+                  switchingSrcRef.current = true;
+                  if (resumeAt > 0) {
+                    pendingSeekRef.current = resumeAt;
+                    lastAudioTimeRef.current = resumeAt;
+                  }
+                  audio.src = buildStreamUrl(currentId, desiredRef.current.track, true);
+                  void audio.play().catch(() => {});
+                }
+              }, 6000);
             }
           }}
           onTimeUpdate={(e) => {
             if (engineModeRef.current !== 'html5' || !activeVideoIdRef.current) return;
+            clearStalledRecovery();
             const audio = e.currentTarget;
             const cur = audio.currentTime || 0;
             const dur =
@@ -806,8 +903,12 @@ export const YouTubeAudioEngine = memo(
             syncMediaPosition(audio.currentTime || 0, dur, audio.playbackRate || 1);
           }}
           onPause={(e) => {
+            clearStalledRecovery();
             if (intentionalAudioPauseRef.current) {
               intentionalAudioPauseRef.current = false;
+              return;
+            }
+            if (switchingSrcRef.current) {
               return;
             }
             if (engineModeRef.current !== 'html5' || !activeVideoIdRef.current) return;
@@ -822,11 +923,13 @@ export const YouTubeAudioEngine = memo(
             syncMediaPosition(audio.currentTime || 0, dur, audio.playbackRate || 1);
           }}
           onEnded={() => {
+            clearStalledRecovery();
             if (engineModeRef.current !== 'html5' || !activeVideoIdRef.current) return;
             // Advance straight to next track without flickering MediaSession to 'paused'
             callbacksRef.current.onEnded();
           }}
           onError={(e) => {
+            clearStalledRecovery();
             const currentId = activeVideoIdRef.current;
             const audio = e.currentTarget;
             if (!currentId || engineModeRef.current !== 'html5' || !audio.getAttribute('src')) {
@@ -841,6 +944,7 @@ export const YouTubeAudioEngine = memo(
 
             // Retry once with upstream stream cache refresh before dropping to iframe fallback
             if (!html5RetryIdsRef.current.has(currentId)) {
+              switchingSrcRef.current = true;
               html5RetryIdsRef.current.add(currentId);
               if (resumeSec > 0) {
                 pendingSeekRef.current = resumeSec;
@@ -852,6 +956,7 @@ export const YouTubeAudioEngine = memo(
                   const name = err instanceof Error ? err.name : '';
                   if (name === 'AbortError') return;
                   if (name === 'NotAllowedError') {
+                    switchingSrcRef.current = false;
                     callbacksRef.current.onPlaybackStateChange(false, false);
                     updateMediaSessionPlaybackState('paused');
                   }
@@ -860,8 +965,9 @@ export const YouTubeAudioEngine = memo(
               return;
             }
 
-            // Preserve current position and transparently hand off to YouTube iframe fallback
-            html5FailedIdsRef.current.add(currentId);
+            // Preserve current position and temporarily cool down HTML5 for 2 minutes before handoff
+            switchingSrcRef.current = false;
+            html5FailedUntilRef.current.set(currentId, Date.now() + 2 * 60 * 1000);
             intentionalAudioPauseRef.current = true;
             audio.pause();
             audio.removeAttribute('src');
